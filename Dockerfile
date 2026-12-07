@@ -17,7 +17,7 @@ ENV PATH="/opt/venv/bin:$PATH"
 COPY requirements.txt .
 
 # Install application dependencies
-RUN pip install --no-cache-dir --upgrade pip \
+RUN pip install --no-cache-dir --upgrade pip setuptools \
     && pip install --no-cache-dir -r requirements.txt
 
 
@@ -31,6 +31,9 @@ RUN apt-get update \
     && apt-get upgrade -y --no-install-recommends \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
+
+# Refresh the base image's bundled pip and its vendored packages.
+RUN python -m pip install --no-cache-dir --upgrade pip setuptools
 
 WORKDIR /app
 
