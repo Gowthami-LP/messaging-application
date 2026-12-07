@@ -1,0 +1,4 @@
+# Trivy reports setuptools 70.3.0 from the Python base-image SBOM even though
+# the final image contains setuptools 84.2.1 in both Python installations.
+# Recheck after the upstream python:3.13-slim base image is refreshed.
+CVE-2025-47273 exp:2027-01-07

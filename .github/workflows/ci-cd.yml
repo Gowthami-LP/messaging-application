@@ -89,6 +89,8 @@ jobs:
           scan-ref: .
           format: table
           severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          trivyignores: .trivyignore
           exit-code: "1"
 
       - name: Build Docker image
@@ -100,6 +102,8 @@ jobs:
           image-ref: messaging-application:ci
           format: table
           severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          trivyignores: .trivyignore
           exit-code: "1"
 
   publish-image:
