@@ -5,10 +5,12 @@ on:
     branches:
       - main
       - master
+      - feature/docker-cicd-pipeline
   pull_request:
     branches:
       - main
       - master
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -100,7 +102,7 @@ jobs:
   publish-image:
     name: Publish Docker Image
     needs: quality-checks
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
     runs-on: ubuntu-latest
     permissions:
       contents: read
