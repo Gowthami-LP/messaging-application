@@ -78,7 +78,7 @@ jobs:
         uses: gitleaks/gitleaks-action@v2
 
       - name: Trivy filesystem scan
-        uses: aquasecurity/trivy-action@v0.28.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           scan-type: fs
           scan-ref: .
@@ -90,13 +90,11 @@ jobs:
         run: docker build -t messaging-application:ci .
 
       - name: Trivy image scan
-        uses: aquasecurity/trivy-action@v0.28.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: messaging-application:ci
           format: table
           severity: HIGH,CRITICAL
-          vuln-type: os
-          ignore-unfixed: true
           exit-code: "1"
 
   publish-image:
