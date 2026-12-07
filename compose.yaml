@@ -1,0 +1,65 @@
+
+services:
+
+  mongodb:
+    image: mongo:8.0
+    restart: unless-stopped
+
+    ports:
+      - "27017:27017"
+
+    volumes:
+      - messaging_data:/data/db
+
+    healthcheck:
+      test:
+        - CMD
+        - mongosh
+        - --quiet
+        - --eval
+        - "db.adminCommand('ping').ok"
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+
+  app:
+    image: messaging-application:local
+    build:
+      context: .
+      dockerfile: Dockerfile
+
+    container_name: messaging-api
+    restart: unless-stopped
+
+    ports:
+      - "8000:8000"
+
+    environment:
+      APP_NAME: "Real-Time Messaging Application"
+      APP_ENV: "development"
+      DEBUG: "false"
+
+      MONGODB_URL: "mongodb://mongodb:27017"
+      DATABASE_NAME: "messaging_db"
+
+      JWT_SECRET_KEY: "${JWT_SECRET_KEY:?Set JWT_SECRET_KEY in your environment}"
+      JWT_ALGORITHM: "HS256"
+      JWT_EXPIRE_MINUTES: "30"
+
+      UPLOAD_DIR: "/app/uploads"
+      MAX_FILE_SIZE_MB: "10"
+
+    volumes:
+      - messaging_uploads:/app/uploads
+
+    depends_on:
+      mongodb:
+        condition: service_healthy
+
+
+volumes:
+  messaging_data:
+    external: true
+    name: messaging_data
+  messaging_uploads:
