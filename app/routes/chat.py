@@ -1,5 +1,3 @@
-from datetime import UTC, datetime
-
 from bson import ObjectId
 from bson.errors import InvalidId
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
@@ -8,7 +6,13 @@ from pydantic import ValidationError
 
 from app.database.mongodb import database
 from app.schemas.message import MessageCreate
-from app.services.message_service import create_message, messages_collection
+from app.services.message_service import (
+    create_message,
+    deliver_message_realtime,
+    mark_messages_read,
+    mark_pending_delivered,
+    resolve_disappearing_expiry,
+)
 from app.utils.security import decode_access_token
 from app.websocket.connection_manager import manager
 
@@ -37,6 +41,8 @@ async def websocket_endpoint(websocket: WebSocket):
         return
 
     await manager.connect(user_id, websocket)
+    await mark_pending_delivered(user_id)
+
     try:
         while True:
             try:
@@ -47,6 +53,29 @@ async def websocket_endpoint(websocket: WebSocket):
 
             if not isinstance(data, dict):
                 await websocket.send_json({"error": "Message must be a JSON object"})
+                continue
+
+            event_type = data.get("type", "message")
+
+            if event_type == "read_receipt":
+                await mark_messages_read(
+                    user_id,
+                    other_user_id=data.get("other_user_id"),
+                    message_id=data.get("message_id"),
+                )
+                continue
+
+            if event_type == "typing":
+                target_id = data.get("receiver_id")
+                if isinstance(target_id, str) and ObjectId.is_valid(target_id):
+                    await manager.send_personal_message(
+                        target_id,
+                        {
+                            "type": "typing",
+                            "sender_id": user_id,
+                            "is_typing": bool(data.get("is_typing", False)),
+                        },
+                    )
                 continue
 
             try:
@@ -74,35 +103,19 @@ async def websocket_endpoint(websocket: WebSocket):
                 await websocket.send_json({"error": "Receiver not found"})
                 continue
 
+            expires_at = await resolve_disappearing_expiry(
+                user_id,
+                receiver_id,
+                message_data.expires_in_seconds,
+            )
             message_document = await create_message(
                 user_id,
                 receiver_id,
                 content,
+                reply_to=message_data.reply_to,
+                expires_at=expires_at,
             )
-
-            delivered = await manager.send_personal_message(
-                receiver_id,
-                {
-                    "id": str(message_document["_id"]),
-                    "sender_id": user_id,
-                    "receiver_id": receiver_id,
-                    "content": content,
-                    "message_type": "text",
-                    "edited": False,
-                    "delivery_status": "sent",
-                    "created_at": message_document["created_at"].isoformat(),
-                },
-            )
-            if delivered:
-                await messages_collection.update_one(
-                    {"_id": message_document["_id"]},
-                    {
-                        "$set": {
-                            "delivery_status": "delivered",
-                            "delivered_at": datetime.now(UTC),
-                        }
-                    },
-                )
+            await deliver_message_realtime(message_document)
     except WebSocketDisconnect:
         pass
     finally:

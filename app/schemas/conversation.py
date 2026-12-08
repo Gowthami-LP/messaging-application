@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class ConversationCreate(BaseModel):
@@ -12,3 +12,8 @@ class ConversationResponse(BaseModel):
     participants: list[str]
     created_at: datetime
     created: bool
+    disappearing_seconds: int | None = None
+
+
+class DisappearingSettingsRequest(BaseModel):
+    disappearing_seconds: int | None = Field(default=None, ge=0, le=2592000)

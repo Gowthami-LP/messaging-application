@@ -36,3 +36,7 @@ class UserResponse(BaseModel):
     id: str
     username: str
     email: str
+
+
+class UserSettingsUpdate(BaseModel):
+    read_receipts_enabled: bool

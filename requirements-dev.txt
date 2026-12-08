@@ -3,6 +3,6 @@
 ruff
 pytest
 pytest-asyncio
-httpx
+httpx2>=2
 bandit
 pip-audit
