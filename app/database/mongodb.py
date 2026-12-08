@@ -18,6 +18,9 @@ async def connect_database():
     await messages_collection.create_index(
         [("receiver_id", 1), ("sender_id", 1), ("created_at", -1)]
     )
+    await messages_collection.create_index("expires_at")
+    await messages_collection.create_index([("receiver_id", 1), ("delivery_status", 1)])
+    await messages_collection.create_index("attachment.stored_filename")
     await database["starred_messages"].create_index(
         [("user_id", 1), ("message_id", 1)],
         unique=True,

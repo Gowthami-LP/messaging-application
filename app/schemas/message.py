@@ -1,4 +1,5 @@
 from datetime import datetime
+from typing import Any
 
 from pydantic import BaseModel, Field
 
@@ -9,6 +10,8 @@ class MessageCreate(BaseModel):
         min_length=1,
         max_length=5000,
     )
+    reply_to: str | None = None
+    expires_in_seconds: int | None = Field(default=None, ge=1, le=2592000)
 
 
 class MessageUpdate(BaseModel):
@@ -28,3 +31,13 @@ class MessageResponse(BaseModel):
     delivery_status: str = "sent"
     created_at: datetime
     edited_at: datetime | None = None
+    delivered_at: datetime | None = None
+    read_at: datetime | None = None
+    reply_to: str | None = None
+    forwarded_from: str | None = None
+    reactions: list[dict[str, str]] = Field(default_factory=list)
+    expires_at: datetime | None = None
+    attachment: dict[str, Any] | None = None
+    is_starred: bool = False
+    is_pinned: bool = False
+    unread_by_me: bool = False

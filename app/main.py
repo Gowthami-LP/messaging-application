@@ -1,6 +1,10 @@
-from contextlib import asynccontextmanager
+import asyncio
+from contextlib import asynccontextmanager, suppress
+from pathlib import Path
 
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 
 from app.config.settings import settings
 from app.database.mongodb import close_database, connect_database
@@ -11,15 +15,33 @@ from app.routes.health import router as health_router
 from app.routes.message_interactions import router as message_interactions_router
 from app.routes.messages import router as messages_router
 from app.routes.users import router as users_router
+from app.services.concurrency_service import concurrency_manager
+from app.services.message_service import purge_expired_messages
+
+
+async def _disappearing_cleanup_loop() -> None:
+    while True:
+        await asyncio.sleep(settings.DISAPPEARING_CLEANUP_INTERVAL_SECONDS)
+        with suppress(Exception):
+            await purge_expired_messages()
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    Path(settings.UPLOAD_DIR).mkdir(parents=True, exist_ok=True)
+    concurrency_manager.start()
+    cleanup_task: asyncio.Task | None = None
     try:
         await connect_database()
+        cleanup_task = asyncio.create_task(_disappearing_cleanup_loop())
         yield
     finally:
+        if cleanup_task is not None:
+            cleanup_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await cleanup_task
         await close_database()
+        concurrency_manager.stop()
 
 
 app = FastAPI(
@@ -28,6 +50,15 @@ app = FastAPI(
     version="1.0.0",
     lifespan=lifespan,
 )
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=False,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
 app.include_router(health_router)
 app.include_router(auth_router)
 app.include_router(chat_router)
@@ -36,7 +67,15 @@ app.include_router(message_interactions_router)
 app.include_router(conversations_router)
 app.include_router(users_router)
 
+FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
+if FRONTEND_DIR.exists():
+    app.mount("/ui", StaticFiles(directory=str(FRONTEND_DIR), html=True), name="ui")
+
 
 @app.get("/")
 async def root():
-    return {"message": f"Welcome to {settings.APP_NAME}"}
+    return {
+        "message": f"Welcome to {settings.APP_NAME}",
+        "ui": "/ui",
+        "docs": "/docs",
+    }

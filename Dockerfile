@@ -51,6 +51,7 @@ RUN useradd --create-home appuser \
 
 # Copy application source
 COPY --chown=appuser:appuser app ./app
+COPY --chown=appuser:appuser frontend ./frontend
 
 # Switch to non-root user
 USER appuser

@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <title>PulseChat — Real-Time Messaging</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div id="status-announcer" class="visually-hidden" role="status" aria-live="polite"></div>
+
+  <!-- Auth View -->
+  <section id="auth-screen" class="auth-shell" aria-labelledby="auth-heading">
+    <div class="auth-card">
+      <div class="brand-row">
+        <span class="brand-badge" aria-hidden="true">PC</span>
+        <div>
+          <h1 id="auth-heading">PulseChat</h1>
+          <p class="subtitle">Real-time messaging, media, voice &amp; disappearing chats</p>
+        </div>
+      </div>
+
+      <div class="field-group server-config">
+        <label for="api-base-url">Backend API URL</label>
+        <input id="api-base-url" type="url" autocomplete="url" placeholder="http://localhost:8000">
+      </div>
+
+      <div class="tab-row" role="tablist" aria-label="Authentication mode">
+        <button id="tab-login" type="button" class="tab-btn active" role="tab" aria-selected="true">Sign in</button>
+        <button id="tab-register" type="button" class="tab-btn" role="tab" aria-selected="false">Create account</button>
+      </div>
+
+      <form id="login-form" class="auth-form">
+        <div class="field-group">
+          <label for="login-email">Email</label>
+          <input id="login-email" name="email" type="email" autocomplete="email" autocorrect="off" autocapitalize="none" spellcheck="false" required>
+        </div>
+        <div class="field-group">
+          <label for="login-password">Password</label>
+          <input id="login-password" name="password" type="password" autocomplete="current-password" required>
+        </div>
+        <button type="submit" class="btn primary">Sign in</button>
+      </form>
+
+      <form id="register-form" class="auth-form hidden">
+        <div class="field-group">
+          <label for="reg-username">Username</label>
+          <input id="reg-username" name="username" type="text" minlength="3" maxlength="30" autocomplete="username" autocorrect="off" autocapitalize="none" spellcheck="false" required>
+        </div>
+        <div class="field-group">
+          <label for="reg-email">Email</label>
+          <input id="reg-email" name="email" type="email" autocomplete="email" autocorrect="off" autocapitalize="none" spellcheck="false" required>
+        </div>
+        <div class="field-group">
+          <label for="reg-password">Password (min 8 chars)</label>
+          <input id="reg-password" name="password" type="password" minlength="8" maxlength="72" autocomplete="new-password" required>
+        </div>
+        <button type="submit" class="btn primary">Create account</button>
+      </form>
+
+      <p id="auth-error" class="error-banner hidden" role="alert"></p>
+    </div>
+  </section>
+
+  <!-- Main Messaging App Shell -->
+  <div id="app-shell" class="app-shell hidden">
+    <header class="topbar">
+      <div class="topbar-brand">
+        <span class="brand-badge" aria-hidden="true">PC</span>
+        <span class="brand-name">PulseChat</span>
+        <span id="ws-indicator" class="pill offline">Offline</span>
+      </div>
+      <div class="topbar-actions">
+        <button id="btn-starred" type="button" class="btn ghost">Starred</button>
+        <button id="btn-read-receipts" type="button" class="btn ghost" aria-pressed="true">Read Receipts: On</button>
+        <button id="btn-workers" type="button" class="btn ghost">Workers</button>
+        <span id="current-user-label" class="user-chip"></span>
+        <button id="btn-logout" type="button" class="btn subtle">Sign out</button>
+      </div>
+    </header>
+
+    <div class="workspace">
+      <aside class="sidebar" aria-label="Chats and contacts">
+        <search class="sidebar-search">
+          <form id="search-form" class="search-row">
+            <label for="search-input" class="visually-hidden">Search messages</label>
+            <input id="search-input" type="search" name="q" placeholder="Search messages..." autocorrect="off" autocapitalize="none" spellcheck="false">
+            <button type="submit" class="btn small">Search</button>
+          </form>
+        </search>
+
+        <div id="search-results-panel" class="panel-box hidden">
+          <div class="panel-header">
+            <h2>Search Results</h2>
+            <button id="btn-close-search" type="button" class="btn small ghost">Clear</button>
+          </div>
+          <ul id="search-results-list" class="compact-list"></ul>
+        </div>
+
+        <div class="sidebar-section">
+          <div class="section-header">
+            <h2>Conversations</h2>
+            <button id="btn-refresh-chats" type="button" class="btn small ghost">Refresh</button>
+          </div>
+          <ul id="conversations-list" class="chat-list"></ul>
+        </div>
+
+        <div class="sidebar-section">
+          <div class="section-header">
+            <h2>Directory</h2>
+          </div>
+          <ul id="users-list" class="chat-list"></ul>
+        </div>
+      </aside>
+
+      <main class="chat-pane">
+        <div id="empty-chat-state" class="empty-state">
+          <h1>Select a conversation</h1>
+          <p>Pick an existing chat or choose a user from the directory to start messaging.</p>
+        </div>
+
+        <section id="active-chat" class="active-chat hidden" aria-label="Active conversation">
+          <header class="chat-header">
+            <div class="chat-peer">
+              <h1 id="chat-peer-name">Conversation</h1>
+              <p id="chat-peer-status" class="peer-meta"></p>
+            </div>
+            <div class="chat-controls">
+              <label for="disappearing-select" class="inline-label">Disappearing</label>
+              <select id="disappearing-select" class="select-compact">
+                <option value="0">Off</option>
+                <option value="10">10s</option>
+                <option value="60">1 min</option>
+                <option value="3600">1 hour</option>
+                <option value="86400">24 hours</option>
+              </select>
+              <button id="btn-pinned" type="button" class="btn small ghost">Pinned</button>
+              <button id="btn-mark-conv-unread" type="button" class="btn small ghost">Mark Unread</button>
+              <button id="btn-export-chat" type="button" class="btn small ghost">Export</button>
+            </div>
+          </header>
+
+          <div id="pinned-banner" class="pinned-banner hidden">
+            <span id="pinned-banner-text"></span>
+            <button id="btn-view-pinned" type="button" class="btn small ghost">View all</button>
+          </div>
+
+          <ul id="message-list" class="message-list" aria-live="polite"></ul>
+
+          <div id="reply-banner" class="composer-banner hidden">
+            <div>
+              <strong id="reply-banner-label">Replying to message</strong>
+              <p id="reply-banner-text"></p>
+            </div>
+            <button id="btn-cancel-reply" type="button" class="btn small ghost">Cancel</button>
+          </div>
+
+          <div id="edit-banner" class="composer-banner hidden">
+            <div>
+              <strong>Editing message</strong>
+              <p id="edit-banner-text"></p>
+            </div>
+            <button id="btn-cancel-edit" type="button" class="btn small ghost">Cancel</button>
+          </div>
+
+          <form id="composer-form" class="composer">
+            <input id="media-file-input" type="file" class="visually-hidden" accept="image/*,video/*,.pdf,.txt,.csv,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.zip">
+            <input id="voice-file-input" type="file" class="visually-hidden" accept="audio/*">
+
+            <button id="btn-attach-media" type="button" class="btn subtle" title="Share media or document">File</button>
+            <button id="btn-record-voice" type="button" class="btn subtle" title="Record voice message">Voice</button>
+            <button id="btn-upload-voice" type="button" class="btn subtle" title="Upload audio file">Audio</button>
+
+            <label for="message-input" class="visually-hidden">Message</label>
+            <textarea id="message-input" rows="1" maxlength="5000" placeholder="Type a message... (Enter to send, Shift+Enter for newline)"></textarea>
+
+            <button id="btn-send" type="submit" class="btn primary">Send</button>
+          </form>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- Dialog: Message Info -->
+  <dialog id="info-dialog" closedby="any" aria-labelledby="info-dialog-title">
+    <div class="dialog-head">
+      <h1 id="info-dialog-title">Message Information</h1>
+      <form method="dialog"><button type="submit" class="btn small ghost">Close</button></form>
+    </div>
+    <dl id="info-dialog-body" class="info-grid"></dl>
+  </dialog>
+
+  <!-- Dialog: Forward Message -->
+  <dialog id="forward-dialog" closedby="any" aria-labelledby="forward-dialog-title">
+    <div class="dialog-head">
+      <h1 id="forward-dialog-title">Forward Message</h1>
+      <form method="dialog"><button type="submit" class="btn small ghost">Close</button></form>
+    </div>
+    <p id="forward-preview" class="dialog-preview"></p>
+    <ul id="forward-users-list" class="compact-list"></ul>
+  </dialog>
+
+  <!-- Dialog: Starred / Pinned List -->
+  <dialog id="collection-dialog" closedby="any" aria-labelledby="collection-dialog-title">
+    <div class="dialog-head">
+      <h1 id="collection-dialog-title">Messages</h1>
+      <form method="dialog"><button type="submit" class="btn small ghost">Close</button></form>
+    </div>
+    <ul id="collection-dialog-list" class="compact-list"></ul>
+  </dialog>
+
+  <!-- Dialog: Concurrency & Workers -->
+  <dialog id="workers-dialog" closedby="any" aria-labelledby="workers-dialog-title">
+    <div class="dialog-head">
+      <h1 id="workers-dialog-title">Multithreading &amp; Multiprocessing Status</h1>
+      <form method="dialog"><button type="submit" class="btn small ghost">Close</button></form>
+    </div>
+    <pre id="workers-dialog-body" class="code-box" tabindex="0"></pre>
+    <div class="dialog-actions">
+      <button id="btn-refresh-workers" type="button" class="btn small primary">Refresh Stats</button>
+    </div>
+  </dialog>
+
+  <script src="app.js?v=20261208-ist-time" defer></script>
+</body>
+</html>
+

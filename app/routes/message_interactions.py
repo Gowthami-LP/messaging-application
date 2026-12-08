@@ -10,12 +10,19 @@ from app.schemas.message_interactions import (
     ReactionRequest,
     ReplyRequest,
 )
-from app.services.message_service import create_message
+from app.services.message_service import (
+    active_expiry_filter,
+    create_message,
+    deliver_message_realtime,
+    resolve_disappearing_expiry,
+)
 from app.utils.dependencies import get_current_user
+from app.websocket.connection_manager import manager
 
 router = APIRouter(prefix="/messages", tags=["Message Interactions"])
 messages_collection = database["messages"]
 users_collection = database["users"]
+conversations_collection = database["conversations"]
 starred_messages_collection = database["starred_messages"]
 pinned_messages_collection = database["pinned_messages"]
 
@@ -36,7 +43,16 @@ async def get_participant_message(
             ],
             "is_deleted_for_everyone": {"$ne": True},
             "deleted_for": {"$ne": user_id},
+            **active_expiry_filter(),
         }
+    )
+
+
+def _other_participant(message: dict[str, Any], user_id: str) -> str:
+    return (
+        message["receiver_id"]
+        if message["sender_id"] == user_id
+        else message["sender_id"]
     )
 
 
@@ -58,23 +74,25 @@ async def reply_to_message(
             detail="Message content cannot be empty",
         )
 
-    receiver_id = (
-        original["receiver_id"]
-        if original["sender_id"] == user_id
-        else original["sender_id"]
-    )
+    receiver_id = _other_participant(original, user_id)
+    expires_at = await resolve_disappearing_expiry(user_id, receiver_id)
     message = await create_message(
         user_id,
         receiver_id,
         content,
         reply_to=str(original["_id"]),
+        expires_at=expires_at,
     )
+    await deliver_message_realtime(message)
     return {
         "id": str(message["_id"]),
         "sender_id": message["sender_id"],
         "receiver_id": message["receiver_id"],
         "content": message["content"],
+        "message_type": message["message_type"],
+        "delivery_status": message["delivery_status"],
         "reply_to": message["reply_to"],
+        "expires_at": message.get("expires_at"),
         "created_at": message["created_at"],
     }
 
@@ -96,19 +114,51 @@ async def forward_message(
     if receiver is None:
         raise HTTPException(status_code=404, detail="Receiver not found")
 
+    expires_at = await resolve_disappearing_expiry(user_id, payload.receiver_id)
     message = await create_message(
         user_id,
         payload.receiver_id,
         original["content"],
+        message_type=original.get("message_type", "text"),
         forwarded_from=str(original["_id"]),
+        attachment=original.get("attachment"),
+        expires_at=expires_at,
     )
+    await deliver_message_realtime(message)
     return {
         "id": str(message["_id"]),
         "sender_id": message["sender_id"],
         "receiver_id": message["receiver_id"],
         "content": message["content"],
+        "message_type": message["message_type"],
+        "delivery_status": message["delivery_status"],
         "forwarded_from": message["forwarded_from"],
+        "attachment": message.get("attachment"),
+        "expires_at": message.get("expires_at"),
         "created_at": message["created_at"],
+    }
+
+
+@router.get("/{message_id}/copy")
+async def copy_message(
+    message_id: str,
+    current_user: dict = Depends(get_current_user),
+):
+    user_id = str(current_user["_id"])
+    message = await get_participant_message(message_id, user_id)
+    if message is None:
+        raise HTTPException(status_code=404, detail="Message not found")
+
+    attachment = message.get("attachment")
+    copy_text = message["content"]
+    if attachment and attachment.get("original_filename"):
+        copy_text = f"{message['content']} ({attachment['original_filename']})"
+
+    return {
+        "message_id": str(message["_id"]),
+        "message_type": message.get("message_type", "text"),
+        "content": message["content"],
+        "copy_text": copy_text,
     }
 
 
@@ -134,7 +184,20 @@ async def add_reaction(
             }
         },
     )
-    return {"message": "Reaction added"}
+    updated = await messages_collection.find_one({"_id": message["_id"]})
+    other_id = _other_participant(message, user_id)
+    await manager.send_personal_message(
+        other_id,
+        {
+            "type": "reaction_updated",
+            "message_id": message_id,
+            "reactions": updated.get("reactions", []) if updated else [],
+        },
+    )
+    return {
+        "message": "Reaction added",
+        "reactions": updated.get("reactions", []) if updated else [],
+    }
 
 
 @router.delete("/{message_id}/reaction")
@@ -159,7 +222,20 @@ async def remove_reaction(
             }
         },
     )
-    return {"message": "Reaction removed"}
+    updated = await messages_collection.find_one({"_id": message["_id"]})
+    other_id = _other_participant(message, user_id)
+    await manager.send_personal_message(
+        other_id,
+        {
+            "type": "reaction_updated",
+            "message_id": message_id,
+            "reactions": updated.get("reactions", []) if updated else [],
+        },
+    )
+    return {
+        "message": "Reaction removed",
+        "reactions": updated.get("reactions", []) if updated else [],
+    }
 
 
 @router.post("/{message_id}/star")
@@ -211,7 +287,8 @@ async def pin_message(
     current_user: dict = Depends(get_current_user),
 ):
     user_id = str(current_user["_id"])
-    if await get_participant_message(message_id, user_id) is None:
+    message = await get_participant_message(message_id, user_id)
+    if message is None:
         raise HTTPException(status_code=404, detail="Message not found")
 
     existing_pin = await pinned_messages_collection.find_one({"message_id": message_id})
@@ -229,6 +306,15 @@ async def pin_message(
         },
         upsert=True,
     )
+    other_id = _other_participant(message, user_id)
+    await manager.send_personal_message(
+        other_id,
+        {
+            "type": "pin_updated",
+            "message_id": message_id,
+            "is_pinned": True,
+        },
+    )
     return {"message": "Message pinned"}
 
 
@@ -238,6 +324,7 @@ async def unpin_message(
     current_user: dict = Depends(get_current_user),
 ):
     user_id = str(current_user["_id"])
+    message = await get_participant_message(message_id, user_id)
     result = await pinned_messages_collection.delete_one(
         {
             "message_id": message_id,
@@ -249,7 +336,39 @@ async def unpin_message(
             status_code=404,
             detail="Pinned message not found or you did not pin it",
         )
+    if message is not None:
+        other_id = _other_participant(message, user_id)
+        await manager.send_personal_message(
+            other_id,
+            {
+                "type": "pin_updated",
+                "message_id": message_id,
+                "is_pinned": False,
+            },
+        )
     return {"message": "Message unpinned"}
+
+
+@router.post("/{message_id}/unread")
+async def mark_message_unread(
+    message_id: str,
+    current_user: dict = Depends(get_current_user),
+):
+    user_id = str(current_user["_id"])
+    message = await get_participant_message(message_id, user_id)
+    if message is None:
+        raise HTTPException(status_code=404, detail="Message not found")
+
+    await messages_collection.update_one(
+        {"_id": message["_id"]},
+        {"$addToSet": {"unread_by": user_id}},
+    )
+    participant_key = ":".join(sorted([message["sender_id"], message["receiver_id"]]))
+    await conversations_collection.update_one(
+        {"participant_key": participant_key, "participants": user_id},
+        {"$set": {f"read_state.{user_id}.unread": True}},
+    )
+    return {"message": "Message marked as unread", "message_id": message_id}
 
 
 @router.get("/{message_id}/info")
@@ -262,14 +381,28 @@ async def message_info(
     if message is None:
         raise HTTPException(status_code=404, detail="Message not found")
 
+    starred = await starred_messages_collection.find_one(
+        {"user_id": user_id, "message_id": message_id}
+    )
+    pinned = await pinned_messages_collection.find_one({"message_id": message_id})
+
     return {
         "message_id": str(message["_id"]),
         "sender_id": message["sender_id"],
         "receiver_id": message["receiver_id"],
+        "message_type": message.get("message_type", "text"),
         "created_at": message.get("created_at"),
         "edited": message.get("edited", False),
         "edited_at": message.get("edited_at"),
         "delivery_status": message.get("delivery_status", "sent"),
         "delivered_at": message.get("delivered_at"),
         "read_at": message.get("read_at"),
+        "reply_to": message.get("reply_to"),
+        "forwarded_from": message.get("forwarded_from"),
+        "reactions": message.get("reactions", []),
+        "expires_at": message.get("expires_at"),
+        "attachment": message.get("attachment"),
+        "is_starred": starred is not None,
+        "is_pinned": pinned is not None,
+        "unread_by_me": user_id in message.get("unread_by", []),
     }
