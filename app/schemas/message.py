@@ -23,6 +23,9 @@ class MessageUpdate(BaseModel):
 
 class MessageResponse(BaseModel):
     id: str
+    conversation_id: str | None = None
+    conversation_type: str = "direct"
+    group_id: str | None = None
     sender_id: str
     receiver_id: str
     content: str
@@ -41,3 +44,5 @@ class MessageResponse(BaseModel):
     is_starred: bool = False
     is_pinned: bool = False
     unread_by_me: bool = False
+    delivery_by: dict[str, str] = Field(default_factory=dict)
+    read_by: dict[str, Any] = Field(default_factory=dict)

@@ -32,13 +32,15 @@ RUN apt-get update \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
 
-# Refresh the base image's bundled pip and its vendored packages.
-RUN python -m pip install --no-cache-dir --upgrade pip setuptools
-
 WORKDIR /app
 
 # Copy installed dependencies from builder
 COPY --from=builder /opt/venv /opt/venv
+
+# Keep the runtime's vulnerable transitive packages at patched releases.
+RUN /opt/venv/bin/pip install --no-cache-dir \
+    "msgpack==1.2.4" \
+    "urllib3==2.8.0"
 
 ENV PATH="/opt/venv/bin:$PATH"
 ENV PYTHONUNBUFFERED=1

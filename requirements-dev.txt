@@ -1,8 +1,7 @@
 -r requirements.txt
 
-ruff
-pytest
-pytest-asyncio
-httpx2>=2
-bandit
-pip-audit
+ruff==0.17.6
+pytest-asyncio==1.5.0
+httpx2==2.18.1
+bandit==1.9.4
+pip-audit==2.10.1

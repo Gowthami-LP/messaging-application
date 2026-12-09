@@ -52,10 +52,9 @@ async def list_conversations(current_user: dict = Depends(get_current_user)):
         unread_count = 0
         if other_id:
             base_filter = {
-                "$or": [
-                    {"sender_id": user_id, "receiver_id": other_id},
-                    {"sender_id": other_id, "receiver_id": user_id},
-                ],
+                "conversation_id": str(conv["_id"]),
+                "conversation_type": "direct",
+                "group_id": {"$exists": False},
                 "deleted_for": {"$ne": user_id},
                 "is_deleted_for_everyone": {"$ne": True},
                 **active_expiry_filter(),
@@ -79,14 +78,14 @@ async def list_conversations(current_user: dict = Depends(get_current_user)):
 
             unread_count = await messages_collection.count_documents(
                 {
+                    "conversation_id": str(conv["_id"]),
+                    "conversation_type": "direct",
+                    "group_id": {"$exists": False},
                     "sender_id": other_id,
                     "receiver_id": user_id,
+                    "unread_by": user_id,
                     "deleted_for": {"$ne": user_id},
                     "is_deleted_for_everyone": {"$ne": True},
-                    "$or": [
-                        {"delivery_status": {"$ne": "read"}},
-                        {"unread_by": user_id},
-                    ],
                     **active_expiry_filter(),
                 }
             )
@@ -150,6 +149,9 @@ async def create_conversation(
 
     now = datetime.now(UTC)
     document = {
+        "type": "direct",
+        "created_by": user_id,
+        "updated_at": now,
         "participants": participants,
         "participant_key": participant_key,
         "disappearing_seconds": None,
@@ -230,11 +232,7 @@ async def mark_conversation_read(
     if conversation is None:
         raise HTTPException(status_code=404, detail="Conversation not found")
 
-    other_id = next(
-        (pid for pid in conversation.get("participants", []) if pid != user_id),
-        None,
-    )
-    summary = await mark_messages_read(user_id, other_user_id=other_id)
+    summary = await mark_messages_read(user_id, conversation_id=conversation_id)
     return {"message": "Conversation marked as read", **summary}
 
 

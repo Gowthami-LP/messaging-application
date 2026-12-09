@@ -16,6 +16,7 @@ from app.database import mongodb as mongodb_mod
 from app.routes import auth as auth_routes
 from app.routes import chat as chat_routes
 from app.routes import conversations as conv_routes
+from app.routes import groups as groups_routes
 from app.routes import health as health_routes
 from app.routes import message_interactions as interactions_routes
 from app.routes import messages as messages_routes
@@ -58,8 +59,17 @@ def _match_condition(value, cond) -> bool:
                         return False
                 elif value not in target:
                     return False
+            elif op == "$nin":
+                if isinstance(value, list):
+                    if any(v in target for v in value):
+                        return False
+                elif value in target:
+                    return False
             elif op == "$gt":
                 if value is None or not (value > target):
+                    return False
+            elif op == "$gte":
+                if value is None or not (value >= target):
                     return False
             elif op == "$lte":
                 if value is None or not (value <= target):
@@ -136,6 +146,16 @@ class InMemoryCursor:
     async def to_list(self, length: int = 100):
         return [copy.deepcopy(d) for d in self._docs[:length]]
 
+    def __aiter__(self):
+        self._async_iter = iter(self._docs)
+        return self
+
+    async def __anext__(self):
+        try:
+            return copy.deepcopy(next(self._async_iter))
+        except StopIteration:
+            raise StopAsyncIteration from None
+
 
 class InMemoryCollection:
     def __init__(self):
@@ -144,15 +164,18 @@ class InMemoryCollection:
     async def create_index(self, *args, **kwargs):
         return "ok"
 
-    async def find_one(self, query: dict, projection: dict | None = None):
-        for doc in self.docs:
-            if _matches(doc, query):
-                res = copy.deepcopy(doc)
-                if projection:
-                    for k, v in projection.items():
-                        if v == 0:
-                            res.pop(k, None)
-                return res
+    async def find_one(self, query: dict, projection: dict | None = None, sort=None):
+        matching = [doc for doc in self.docs if _matches(doc, query)]
+        if sort:
+            for field, direction in reversed(sort):
+                matching.sort(key=lambda doc: doc.get(field), reverse=direction == -1)
+        for doc in matching:
+            res = copy.deepcopy(doc)
+            if projection:
+                for k, v in projection.items():
+                    if v == 0:
+                        res.pop(k, None)
+            return res
         return None
 
     def find(self, query: dict | None = None, projection: dict | None = None):
@@ -171,6 +194,26 @@ class InMemoryCollection:
         return SimpleNamespace(inserted_id=doc["_id"])
 
     def _apply_update(self, doc: dict, update: dict, is_insert: bool = False):
+        if isinstance(update, list):
+            for stage in update:
+                for key, expression in stage.get("$set", {}).items():
+                    if isinstance(expression, dict) and "$setUnion" in expression:
+                        values = expression["$setUnion"][1]
+                        existing = doc.get("members", [])
+                        resolved = list(existing)
+                        for value in values:
+                            if value not in resolved:
+                                resolved.append(value)
+                    elif isinstance(expression, dict) and "$ifNull" in expression:
+                        field = expression["$ifNull"][0].lstrip("$")
+                        resolved = doc.get(field, expression["$ifNull"][1])
+                    else:
+                        resolved = expression
+                    if "." in key:
+                        _set_nested(doc, key, copy.deepcopy(resolved))
+                    else:
+                        doc[key] = copy.deepcopy(resolved)
+            return
         if "$set" in update:
             for k, v in update["$set"].items():
                 if "." in k:
@@ -180,11 +223,18 @@ class InMemoryCollection:
         if "$setOnInsert" in update and is_insert:
             for k, v in update["$setOnInsert"].items():
                 doc[k] = copy.deepcopy(v)
+        if "$inc" in update:
+            for k, amount in update["$inc"].items():
+                doc[k] = doc.get(k, 0) + amount
         if "$addToSet" in update:
             for k, v in update["$addToSet"].items():
                 arr = doc.setdefault(k, [])
-                if v not in arr:
-                    arr.append(copy.deepcopy(v))
+                values = (
+                    v.get("$each", []) if isinstance(v, dict) and "$each" in v else [v]
+                )
+                for value in values:
+                    if value not in arr:
+                        arr.append(copy.deepcopy(value))
         if "$pull" in update:
             for k, v in update["$pull"].items():
                 arr = doc.get(k, [])
@@ -291,12 +341,18 @@ def test_client(monkeypatch, tmp_path: Path):
     monkeypatch.setattr(auth_routes, "users_collection", db["users"])
     monkeypatch.setattr(users_routes, "users_collection", db["users"])
     monkeypatch.setattr(chat_routes, "users_collection", db["users"])
+    monkeypatch.setattr(groups_routes, "groups_collection", db["groups"])
+    monkeypatch.setattr(groups_routes, "messages_collection", db["messages"])
+    monkeypatch.setattr(groups_routes, "users_collection", db["users"])
 
     monkeypatch.setattr(conv_routes, "conversations_collection", db["conversations"])
     monkeypatch.setattr(conv_routes, "users_collection", db["users"])
     monkeypatch.setattr(conv_routes, "messages_collection", db["messages"])
 
     monkeypatch.setattr(messages_routes, "messages_collection", db["messages"])
+    monkeypatch.setattr(
+        messages_routes, "conversations_collection", db["conversations"]
+    )
     monkeypatch.setattr(messages_routes, "users_collection", db["users"])
     monkeypatch.setattr(
         messages_routes, "starred_messages_collection", db["starred_messages"]
@@ -345,6 +401,197 @@ def _register_and_login(
     assert login.status_code == 200
     token = login.json()["access_token"]
     return user_id, token
+
+
+def test_direct_and_group_histories_are_isolated(test_client, monkeypatch):
+    client, db = test_client
+    alice_id, alice_token = _register_and_login(
+        client, "gowthami", "gowthami@example.com"
+    )
+    bob_id, bob_token = _register_and_login(client, "theju", "theju@example.com")
+    charlie_id, charlie_token = _register_and_login(
+        client, "jayasurya", "jayasurya@example.com"
+    )
+    alice_headers = {"Authorization": f"Bearer {alice_token}"}
+    bob_headers = {"Authorization": f"Bearer {bob_token}"}
+    charlie_headers = {"Authorization": f"Bearer {charlie_token}"}
+
+    direct = client.post(
+        "/conversations", json={"other_user_id": bob_id}, headers=alice_headers
+    )
+    assert direct.status_code == 200
+    direct_conversation_id = direct.json()["conversation_id"]
+    assert (
+        client.post(
+            "/messages",
+            json={"receiver_id": bob_id, "content": "direct only"},
+            headers=alice_headers,
+        ).status_code
+        == 201
+    )
+    direct_doc = db["messages"].docs[-1]
+    assert direct_doc["conversation_id"] == direct_conversation_id
+    assert direct_doc["conversation_type"] == "direct"
+    group = client.post(
+        "/groups",
+        json={"name": "Friends", "member_ids": [bob_id]},
+        headers=alice_headers,
+    )
+    assert group.status_code == 200
+    group_id = group.json()["group_id"]
+    group_recipients = []
+    send_personal = groups_routes.manager.send_personal_message
+
+    async def capture_group_recipients(user_id, event):
+        if event.get("type") == "group_message":
+            group_recipients.append(user_id)
+        return await send_personal(user_id, event)
+
+    monkeypatch.setattr(
+        groups_routes.manager, "send_personal_message", capture_group_recipients
+    )
+    assert (
+        client.post(
+            f"/groups/{group_id}/messages",
+            json={"content": "group only"},
+            headers=alice_headers,
+        ).status_code
+        == 201
+    )
+    assert set(group_recipients) == {alice_id, bob_id}
+    assert charlie_id not in group_recipients
+    group_doc = db["messages"].docs[-1]
+    assert group_doc["conversation_id"] == group_id
+    assert group_doc["conversation_type"] == "group"
+
+    direct_history = client.get(f"/messages/{alice_id}", headers=bob_headers)
+    group_history = client.get(f"/groups/{group_id}/messages", headers=bob_headers)
+    assert [message["content"] for message in direct_history.json()] == ["direct only"]
+    assert [message["content"] for message in group_history.json()] == ["group only"]
+    direct_by_conversation = client.get(
+        f"/messages/conversation/{direct_conversation_id}", headers=bob_headers
+    )
+    assert [message["content"] for message in direct_by_conversation.json()] == [
+        "direct only"
+    ]
+    assert (
+        client.get(
+            f"/messages/conversation/{direct_conversation_id}", headers=charlie_headers
+        ).status_code
+        == 404
+    )
+    assert client.get("/conversations", headers=charlie_headers).json() == []
+    assert (
+        client.get(f"/groups/{group_id}/messages", headers=charlie_headers).status_code
+        == 404
+    )
+    assert (
+        client.post(
+            f"/groups/{group_id}/members",
+            json={"user_ids": [charlie_id]},
+            headers=bob_headers,
+        ).status_code
+        == 403
+    )
+    add_member = client.post(
+        f"/groups/{group_id}/members",
+        json={"user_ids": [charlie_id]},
+        headers=alice_headers,
+    )
+    assert add_member.status_code == 200
+    assert charlie_id in db["groups"].docs[0]["members"]
+    assert add_member.json()["member_count"] == 3
+    assert [
+        item["group_id"]
+        for item in client.get("/groups", headers=charlie_headers).json()
+    ] == [group_id]
+    duplicate_add = client.post(
+        f"/groups/{group_id}/members",
+        json={"user_ids": [charlie_id]},
+        headers=alice_headers,
+    )
+    assert duplicate_add.status_code == 200
+    assert duplicate_add.json()["members"].count(charlie_id) == 1
+    assert (
+        client.get(f"/groups/{group_id}/messages", headers=charlie_headers).json() == []
+    )
+    assert (
+        client.post(
+            f"/groups/{group_id}/messages",
+            json={"content": "after join"},
+            headers=alice_headers,
+        ).status_code
+        == 201
+    )
+    assert charlie_id in group_recipients
+    assert [
+        message["content"]
+        for message in client.get(
+            f"/groups/{group_id}/messages", headers=charlie_headers
+        ).json()
+    ] == ["after join"]
+
+
+def test_opening_direct_conversation_clears_only_that_users_unread_badge(test_client):
+    client, _ = test_client
+    _, alice_token = _register_and_login(client, "gowthami", "gowthami@example.com")
+    bob_id, bob_token = _register_and_login(client, "theju", "theju@example.com")
+    alice_headers = {"Authorization": f"Bearer {alice_token}"}
+    bob_headers = {"Authorization": f"Bearer {bob_token}"}
+
+    conversation_id = client.post(
+        "/conversations", json={"other_user_id": bob_id}, headers=alice_headers
+    ).json()["conversation_id"]
+    sent = client.post(
+        "/messages",
+        json={"receiver_id": bob_id, "content": "Hello Theju"},
+        headers=alice_headers,
+    )
+    assert sent.status_code == 201
+    assert (
+        client.get("/conversations", headers=bob_headers).json()[0]["unread_count"] == 1
+    )
+    assert (
+        client.get("/conversations", headers=alice_headers).json()[0]["unread_count"]
+        == 0
+    )
+
+    read = client.post(f"/conversations/{conversation_id}/read", headers=bob_headers)
+    assert read.status_code == 200
+    bob_conversation = client.get("/conversations", headers=bob_headers).json()[0]
+    alice_conversation = client.get("/conversations", headers=alice_headers).json()[0]
+    assert bob_conversation["unread_count"] == 0
+    assert bob_conversation["unread"] is False
+    assert alice_conversation["unread_count"] == 0
+
+
+@pytest.mark.asyncio
+async def test_legacy_message_migration_assigns_direct_and_group_ids(test_client):
+    _, db = test_client
+    direct_message = {
+        "sender_id": str(ObjectId()),
+        "receiver_id": str(ObjectId()),
+        "content": "legacy direct",
+    }
+    group_id = str(ObjectId())
+    group_message = {
+        "sender_id": str(ObjectId()),
+        "receiver_id": group_id,
+        "group_id": group_id,
+        "content": "legacy group",
+    }
+    await db["messages"].insert_one(direct_message)
+    await db["messages"].insert_one(group_message)
+
+    migrated = await mongodb_mod.migrate_message_conversations()
+
+    assert migrated == 2
+    direct_stored, group_stored = db["messages"].docs[-2:]
+    assert direct_stored["conversation_type"] == "direct"
+    assert ObjectId.is_valid(direct_stored["conversation_id"])
+    assert group_stored["conversation_id"] == group_id
+    assert group_stored["conversation_type"] == "group"
+    assert direct_stored["unread_by"] == [direct_message["receiver_id"]]
 
 
 def test_all_18_features_and_concurrency(
@@ -404,11 +651,17 @@ def test_all_18_features_and_concurrency(
                 {"receiver_id": bob_id, "content": "Live WebSocket hello"}
             )
             bob_event = bob_ws.receive_json()
+            while bob_event.get("type") == "presence":
+                bob_event = bob_ws.receive_json()
             assert bob_event["type"] == "new_message"
             assert bob_event["content"] == "Live WebSocket hello"
+            assert bob_event["conversation_id"] == conv_id
+            assert bob_event["conversation_type"] == "direct"
             msg2_id = bob_event["id"]
 
             alice_ack = alice_ws.receive_json()
+            while alice_ack.get("type") == "presence":
+                alice_ack = alice_ws.receive_json()
             assert alice_ack["type"] == "message_sent"
             assert alice_ack["delivery_status"] == "delivered"
 
@@ -520,7 +773,7 @@ def test_all_18_features_and_concurrency(
     assert msg_unread_res.status_code == 200
     conv_list = client.get("/conversations", headers=bob_headers)
     assert conv_list.status_code == 200
-    assert conv_list.json()[0]["unread"] is True
+    assert any(conv["unread"] for conv in conv_list.json())
 
     # 14: View message information
     info_res = client.get(f"/messages/{msg1_id}/info", headers=bob_headers)

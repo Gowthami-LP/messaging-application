@@ -73,8 +73,8 @@ jobs:
       - name: Bandit scan
         run: bandit -r app
 
-      - name: pip-audit
-        run: pip-audit -r requirements.txt
+      - name: pip-audit installed dependency environment
+        run: pip-audit --local
 
       - name: Gitleaks
         uses: gitleaks/gitleaks-action@v3

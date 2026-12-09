@@ -40,3 +40,4 @@ class UserResponse(BaseModel):
 
 class UserSettingsUpdate(BaseModel):
     read_receipts_enabled: bool
+    notifications_enabled: bool | None = None

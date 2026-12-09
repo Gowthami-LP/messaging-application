@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="color-scheme" content="light dark">
   <title>PulseChat — Real-Time Messaging</title>
-  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="styles.css?v=20261209-chat-layout">
 </head>
 <body>
   <div id="status-announcer" class="visually-hidden" role="status" aria-live="polite"></div>
@@ -75,6 +75,8 @@
         <button id="btn-starred" type="button" class="btn ghost">Starred</button>
         <button id="btn-read-receipts" type="button" class="btn ghost" aria-pressed="true">Read Receipts: On</button>
         <button id="btn-workers" type="button" class="btn ghost">Workers</button>
+        <button id="btn-profile" type="button" class="btn ghost">Profile</button>
+        <button id="btn-notifications" type="button" class="btn ghost">Notifications</button>
         <span id="current-user-label" class="user-chip"></span>
         <button id="btn-logout" type="button" class="btn subtle">Sign out</button>
       </div>
@@ -108,6 +110,14 @@
 
         <div class="sidebar-section">
           <div class="section-header">
+            <h2>Groups</h2>
+            <button id="btn-create-group" type="button" class="btn small ghost" title="Create group" aria-label="Create group">＋</button>
+          </div>
+          <ul id="groups-list" class="chat-list"></ul>
+        </div>
+
+        <div class="sidebar-section">
+          <div class="section-header">
             <h2>Directory</h2>
           </div>
           <ul id="users-list" class="chat-list"></ul>
@@ -121,12 +131,15 @@
         </div>
 
         <section id="active-chat" class="active-chat hidden" aria-label="Active conversation">
-          <header class="chat-header">
+          <header id="chat-header" class="chat-header">
             <div class="chat-peer">
               <h1 id="chat-peer-name">Conversation</h1>
               <p id="chat-peer-status" class="peer-meta"></p>
             </div>
             <div class="chat-controls">
+              <button id="btn-add-members" type="button" class="btn small ghost" hidden>Add members</button>
+              <button id="btn-group-info" type="button" class="btn small ghost" hidden>Group info</button>
+              <button id="btn-call" type="button" class="btn small">📞 Call</button>
               <label for="disappearing-select" class="inline-label">Disappearing</label>
               <select id="disappearing-select" class="select-compact">
                 <option value="0">Off</option>
@@ -164,6 +177,8 @@
             <button id="btn-cancel-edit" type="button" class="btn small ghost">Cancel</button>
           </div>
 
+          <p id="chat-send-error" class="send-error hidden" role="alert"></p>
+
           <form id="composer-form" class="composer">
             <input id="media-file-input" type="file" class="visually-hidden" accept="image/*,video/*,.pdf,.txt,.csv,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.zip">
             <input id="voice-file-input" type="file" class="visually-hidden" accept="audio/*">
@@ -171,6 +186,7 @@
             <button id="btn-attach-media" type="button" class="btn subtle" title="Share media or document">File</button>
             <button id="btn-record-voice" type="button" class="btn subtle" title="Record voice message">Voice</button>
             <button id="btn-upload-voice" type="button" class="btn subtle" title="Upload audio file">Audio</button>
+            <button id="btn-emoji" type="button" class="btn subtle" title="Add reaction">😊</button>
 
             <label for="message-input" class="visually-hidden">Message</label>
             <textarea id="message-input" rows="1" maxlength="5000" placeholder="Type a message... (Enter to send, Shift+Enter for newline)"></textarea>
@@ -181,6 +197,13 @@
       </main>
     </div>
   </div>
+
+  <dialog id="emoji-dialog" closedby="any" aria-label="Choose a reaction"><div class="emoji-picker" id="emoji-picker"></div></dialog>
+  <dialog id="call-dialog" aria-labelledby="call-title"><div class="dialog-head"><h1 id="call-title">Voice call</h1><button id="btn-end-call" class="btn small">End call</button></div><p id="call-status">Connecting…</p><audio id="remote-audio" autoplay></audio></dialog>
+  <dialog id="profile-dialog"><form id="profile-form" class="auth-form"><h2>Profile</h2><label for="profile-username">Display name</label><input id="profile-username" required minlength="3" maxlength="30"><p id="profile-email"></p><button class="btn primary">Save profile</button><button id="btn-block-user" type="button" class="btn">Block this user</button><button id="btn-report-user" type="button" class="btn">Report this user</button><button type="button" class="btn" onclick="this.closest('dialog').close()">Close</button></form></dialog>
+  <dialog id="group-dialog"><form id="group-form" class="auth-form"><h2>Create a group</h2><label for="group-name">Group name</label><input id="group-name" minlength="2" maxlength="80" required><fieldset id="group-member-options"><legend>Choose members</legend></fieldset><button class="btn primary">Create group</button><button id="btn-cancel-group" type="button" class="btn">Cancel</button></form></dialog>
+  <dialog id="add-members-dialog"><form id="add-members-form" class="auth-form"><h2>Add group members</h2><fieldset id="add-member-options"><legend>Select people to add</legend></fieldset><p id="add-members-error" class="error-banner hidden" role="alert"></p><button id="btn-confirm-add-members" class="btn primary">Add Members</button><button id="btn-cancel-add-members" type="button" class="btn">Cancel</button></form></dialog>
+  <dialog id="group-info-dialog"><div class="auth-form"><h2 id="group-info-name">Group information</h2><p id="group-info-description"></p><p id="group-info-count"></p><ul id="group-info-members" class="compact-list"></ul><button id="btn-info-add-members" type="button" class="btn">Add Members</button><label for="group-edit-name">Group name</label><input id="group-edit-name" maxlength="80"><label for="group-edit-description">Description</label><textarea id="group-edit-description" maxlength="500"></textarea><button id="btn-save-group" type="button" class="btn primary">Save details</button><button id="btn-leave-group" type="button" class="btn">Leave group</button><button id="btn-close-group-info" type="button" class="btn">Close</button></div></dialog>
 
   <!-- Dialog: Message Info -->
   <dialog id="info-dialog" closedby="any" aria-labelledby="info-dialog-title">
@@ -222,7 +245,7 @@
     </div>
   </dialog>
 
-  <script src="app.js?v=20261208-ist-time" defer></script>
+  <script src="app.js?v=20261209-add-member-visible" defer></script>
 </body>
 </html>
 

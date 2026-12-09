@@ -9,8 +9,10 @@ from fastapi.staticfiles import StaticFiles
 from app.config.settings import settings
 from app.database.mongodb import close_database, connect_database
 from app.routes.auth import router as auth_router
+from app.routes.calls import router as calls_router
 from app.routes.chat import router as chat_router
 from app.routes.conversations import router as conversations_router
+from app.routes.groups import router as groups_router
 from app.routes.health import router as health_router
 from app.routes.message_interactions import router as message_interactions_router
 from app.routes.messages import router as messages_router
@@ -62,6 +64,8 @@ app.add_middleware(
 app.include_router(health_router)
 app.include_router(auth_router)
 app.include_router(chat_router)
+app.include_router(calls_router)
+app.include_router(groups_router)
 app.include_router(messages_router)
 app.include_router(message_interactions_router)
 app.include_router(conversations_router)

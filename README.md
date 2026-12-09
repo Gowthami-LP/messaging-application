@@ -36,6 +36,25 @@ pip install -r requirements-dev.txt
 python scripts/ws_client.py --receiver <recipient-mongodb-id>
 ```
 
+## Profile, safety, presence, and calling APIs
+
+All routes below require `Authorization: Bearer <token>` unless noted.
+
+| Method and path | Purpose |
+| --- | --- |
+| `PATCH /users/me/profile` | Update the current user's username (`{"username":"..."}`). |
+| `PATCH /users/me/settings` | Update read receipts and notification preference. |
+| `GET /users/{user_id}/presence` | Get the authenticated user's online/offline state. |
+| `GET /users/me/blocked` | List blocked users. |
+| `POST /users/{user_id}/block` / `DELETE /users/{user_id}/block` | Block or unblock a user. |
+| `POST /users/report` | Submit a user report (`user_id`, `reason`). |
+| `POST /calls/signal` | Send an authenticated WebRTC call signal (`to`, `type`, and offer/answer/candidate as needed). |
+| `POST /groups` / `GET /groups` | Create a group (`name`, `member_ids`) or list the current user's groups. |
+| `POST /groups/{group_id}/members` | Let a group member add users (`user_ids`). |
+| `GET /groups/{group_id}/messages` / `POST /groups/{group_id}/messages` | Load or send group chat messages. New group messages are delivered over `/ws`. |
+
+Call signals are delivered to the recipient over the authenticated `/ws` connection. Audio media travels peer to peer using WebRTC; signaling does not relay the audio stream.
+
 ## Test and quality checks
 
 ```powershell
@@ -44,7 +63,7 @@ pytest -v
 ruff check .
 ruff format --check .
 bandit -r app
-pip-audit -r requirements.txt
+pip-audit --local
 ```
 
 The GitHub Actions workflow also runs Gitleaks, Trivy filesystem and image scans, and a Docker image build.
