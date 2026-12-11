@@ -52,41 +52,56 @@ def _match_condition(value, cond) -> bool:
                         return False
                 elif value == target:
                     return False
+
             elif op == "$in":
                 if isinstance(value, list):
                     if not any(v in target for v in value):
                         return False
                 elif value not in target:
                     return False
+
+            elif op == "$nin":
+                if isinstance(value, list):
+                    if any(v in target for v in value):
+                        return False
+                elif value in target:
+                    return False
+
             elif op == "$gt":
                 if value is None or not (value > target):
                     return False
+
             elif op == "$lte":
                 if value is None or not (value <= target):
                     return False
+
             elif op == "$exists":
                 exists = value is not None
                 if exists != target:
                     return False
+
             elif op == "$regex":
                 flags = re.IGNORECASE if "i" in cond.get("$options", "") else 0
                 if not re.search(target, str(value or ""), flags):
                     return False
+
             elif op == "$options":
                 continue
+
             elif op == "$all":
                 if not isinstance(value, list) or not all(x in value for x in target):
                     return False
-                if "$size" in cond and len(value) != cond["$size"]:
-                    return False
+
             elif op == "$size" and (
                 not isinstance(value, list) or len(value) != target
             ):
                 return False
+
         return True
 
     if isinstance(value, list):
         return cond in value
+
     return value == cond
 
 
@@ -297,6 +312,9 @@ def test_client(monkeypatch, tmp_path: Path):
     monkeypatch.setattr(conv_routes, "messages_collection", db["messages"])
 
     monkeypatch.setattr(messages_routes, "messages_collection", db["messages"])
+    monkeypatch.setattr(
+        messages_routes, "conversations_collection", db["conversations"]
+    )
     monkeypatch.setattr(messages_routes, "users_collection", db["users"])
     monkeypatch.setattr(
         messages_routes, "starred_messages_collection", db["starred_messages"]
@@ -337,6 +355,8 @@ def _register_and_login(
     )
     assert reg.status_code == 201
     user_id = reg.json()["id"]
+    # Email verification is covered in test_auth_flows.py.
+    mongodb_mod.database["users"].docs[-1]["is_verified"] = True
 
     login = client.post(
         "/auth/login",
@@ -520,7 +540,14 @@ def test_all_18_features_and_concurrency(
     assert msg_unread_res.status_code == 200
     conv_list = client.get("/conversations", headers=bob_headers)
     assert conv_list.status_code == 200
-    assert conv_list.json()[0]["unread"] is True
+    # The forward (step 7) created a separate Bob-Charlie conversation, so look
+    # up the Alice-Bob conversation by peer instead of relying on list order.
+    alice_conv = next(
+        (c for c in conv_list.json() if c.get("other_user", {}).get("id") == alice_id),
+        None,
+    )
+    assert alice_conv is not None
+    assert alice_conv["unread"] is True
 
     # 14: View message information
     info_res = client.get(f"/messages/{msg1_id}/info", headers=bob_headers)

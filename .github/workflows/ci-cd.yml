@@ -39,6 +39,7 @@ jobs:
       DATABASE_NAME: messaging_test_db
       JWT_SECRET_KEY: ci-only-test-secret-change-before-production
       JWT_ALGORITHM: HS256
+      OTP_PEPPER: ci-only-test-pepper-change-before-production
       JWT_EXPIRE_MINUTES: "30"
       UPLOAD_DIR: uploads
       MAX_FILE_SIZE_MB: "10"

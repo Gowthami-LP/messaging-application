@@ -46,6 +46,15 @@ services:
       JWT_SECRET_KEY: "${JWT_SECRET_KEY:?Set JWT_SECRET_KEY in your environment}"
       JWT_ALGORITHM: "HS256"
       JWT_EXPIRE_MINUTES: "30"
+      REFRESH_TOKEN_EXPIRE_DAYS: "7"
+      OTP_PEPPER: "${OTP_PEPPER:?Set OTP_PEPPER in your environment}"
+
+      EMAIL_BACKEND: "${EMAIL_BACKEND:-console}"
+      SMTP_HOST: "${SMTP_HOST:-smtp.gmail.com}"
+      SMTP_PORT: "${SMTP_PORT:-587}"
+      SMTP_USERNAME: "${SMTP_USERNAME:-}"
+      SMTP_PASSWORD: "${SMTP_PASSWORD:-}"
+      SMTP_FROM: "${SMTP_FROM:-}"
 
       UPLOAD_DIR: "/app/uploads"
       MAX_FILE_SIZE_MB: "10"

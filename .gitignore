@@ -36,3 +36,6 @@ bandit-report.json
 # OS
 .DS_Store
 Thumbs.db
+
+.pytest_cache/
+.pytest-tmp/

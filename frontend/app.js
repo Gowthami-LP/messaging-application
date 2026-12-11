@@ -20,6 +20,17 @@
     mediaRecorder: null,
     audioChunks: [],
     recordingStartedAt: 0,
+    call: {
+      peerConnection: null,
+      remoteStream: null,
+      localStream: null,
+      active: false,
+      partnerId: null,
+      initiator: false,
+    },
+    groups: [],
+    activeGroupId: null,
+    selectedGroupMembers: new Set(),
   };
 
   const $ = (id) => document.getElementById(id);
@@ -34,10 +45,57 @@
     return base.replace(/^http:/i, "ws:").replace(/^https:/i, "wss:");
   }
 
-  async function apiFetch(path, options = {}) {
+  function saveTokens(data) {
+    state.token = data.access_token;
+    localStorage.setItem("pulsechat_token", data.access_token);
+    localStorage.setItem("pulsechat_refresh", data.refresh_token);
+  }
+
+  function endSession() {
+    localStorage.removeItem("pulsechat_token");
+    localStorage.removeItem("pulsechat_refresh");
+    state.token = "";
+    state.user = null;
+    state.activePeerId = null;
+    state.activeGroupId = null;
+    state.activeConversationId = null;
+    state.messages = [];
+    if (state.ws) state.ws.close();
+    $("account-dialog").close();
+    $("active-chat").classList.add("hidden");
+    $("empty-chat-state").classList.remove("hidden");
+    $("app-shell").classList.add("hidden");
+    $("auth-screen").classList.remove("hidden");
+    switchAuthTab("login");
+  }
+
+  // A refresh token works only once, so only one tab or request may use it at a time.
+  async function refreshTokens(failedToken) {
+    const run = async () => {
+      const latest = localStorage.getItem("pulsechat_token");
+      if (latest && latest !== failedToken) {
+        state.token = latest;
+        return true;
+      }
+      const refreshToken = localStorage.getItem("pulsechat_refresh");
+      if (!refreshToken) return false;
+      const res = await fetch(`${state.apiBase.replace(/\/+$/, "")}/auth/refresh`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ refresh_token: refreshToken }),
+      });
+      if (!res.ok) return false;
+      saveTokens(await res.json());
+      return true;
+    };
+    return navigator.locks ? navigator.locks.request("pulsechat-refresh", run) : run();
+  }
+
+  async function apiFetch(path, options = {}, retried = false) {
+    const usedToken = state.token;
     const headers = new Headers(options.headers || {});
-    if (state.token) {
-      headers.set("Authorization", `Bearer ${state.token}`);
+    if (usedToken) {
+      headers.set("Authorization", `Bearer ${usedToken}`);
     }
     if (options.json !== undefined) {
       headers.set("Content-Type", "application/json");
@@ -49,11 +107,21 @@
       body: options.json !== undefined ? JSON.stringify(options.json) : options.body,
     });
 
+    if (res.status === 401 && usedToken && !retried) {
+      if (await refreshTokens(usedToken)) {
+        if (!state.ws || state.ws.readyState > 1) connectWebSocket();
+        return apiFetch(path, options, true);
+      }
+      endSession();
+    }
+
     if (!res.ok) {
       let detail = `Request failed (${res.status})`;
       try {
         const err = await res.json();
-        detail = err.detail || detail;
+        detail = Array.isArray(err.detail)
+          ? err.detail.map((item) => item.msg.replace("Value error, ", "")).join(". ")
+          : err.detail || detail;
       } catch {
         // ignore non-JSON error
       }
@@ -213,7 +281,7 @@
     $("current-user-label").textContent = `${state.user.username} (${state.user.email})`;
     updateReadReceiptsButton();
     connectWebSocket();
-    await Promise.all([loadUsers(), loadConversations()]);
+    await Promise.all([loadUsers(), loadConversations(), loadGroups()]);
   }
 
   function updateReadReceiptsButton() {
@@ -286,9 +354,76 @@
     }
   }
 
+  async function loadGroups() {
+    state.groups = await apiFetch("/groups");
+    renderGroups();
+  }
+
+  function renderGroups() {
+    const list = $("groups-list");
+    list.textContent = "";
+    for (const group of state.groups) {
+      const li = document.createElement("li");
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "chat-item-btn";
+      if (state.activeGroupId === group.group_id) btn.classList.add("active");
+
+      const top = document.createElement("div");
+      top.className = "chat-item-top";
+      const nameSpan = document.createElement("span");
+      nameSpan.textContent = group.name;
+      top.appendChild(nameSpan);
+
+      if (group.unread_count) {
+        const badge = document.createElement("span");
+        badge.className = "unread-badge";
+        badge.textContent = group.unread_count > 0 ? String(group.unread_count) : "Unread";
+        top.appendChild(badge);
+      }
+
+      const sub = document.createElement("div");
+      sub.className = "chat-item-sub";
+      sub.textContent = `${group.member_count} members · ${group.last_message ? group.last_message.content : "No messages yet"}`;
+
+      btn.append(top, sub);
+      btn.addEventListener("click", () => openGroupChat(group));
+      li.appendChild(btn);
+      list.appendChild(li);
+    }
+  }
+
+  async function openGroupChat(group) {
+    state.activeGroupId = group.group_id;
+    state.activePeerId = null;
+    state.activeConversationId = null;
+    state.messages = [];
+    state.selectedGroupMembers = new Set();
+
+    $("empty-chat-state").classList.add("hidden");
+    $("active-chat").classList.remove("hidden");
+    $("chat-peer-name").textContent = group.name;
+    $("chat-peer-status").textContent = `Group · ${group.member_count} members`;
+
+    await loadGroupMessages(group.group_id);
+    await markGroupRead(group.group_id);
+    await Promise.all([loadGroups(), loadConversations(), loadUsers()]);
+  }
+
+  async function loadGroupMessages(groupId) {
+    state.messages = await apiFetch(`/groups/${groupId}/messages?limit=100`);
+    renderMessages();
+    renderPinnedBanner();
+  }
+
+  async function markGroupRead(groupId) {
+    await apiFetch(`/groups/${groupId}/read`, { method: "POST" });
+  }
+
   async function openChatWithUser(user, existingConv = null) {
     state.activePeerId = user.id;
-    let conv = existingConv || state.conversations.find((c) => c.other_user?.id === user.id);
+    state.activeGroupId = null;
+    state.messages = [];
     if (!conv) {
       const created = await apiFetch("/conversations", {
         method: "POST",
@@ -498,22 +633,76 @@
       const actions = document.createElement("div");
       actions.className = "msg-actions";
 
-      addActionBtn(actions, "Reply", () => startReply(msg));
-      addActionBtn(actions, "Forward", () => openForwardDialog(msg));
-      addActionBtn(actions, "Copy", () => copyMessage(msg));
-      addActionBtn(actions, "👍", () => toggleReaction(msg, "👍", hasMyReaction(msg, "👍")));
-      addActionBtn(actions, "❤️", () => toggleReaction(msg, "❤️", hasMyReaction(msg, "❤️")));
-      addActionBtn(actions, msg.is_starred ? "Unstar" : "Star", () => toggleStar(msg));
-      addActionBtn(actions, msg.is_pinned ? "Unpin" : "Pin", () => togglePin(msg));
-      addActionBtn(actions, "Unread", () => markMessageUnread(msg));
-      addActionBtn(actions, "Info", () => openInfoDialog(msg));
+      // Only a handful of actions stay visible directly under the message.
+      addIconBtn(actions, "↩️", "Reply", () => startReply(msg));
+
+      // Everything else lives in the three-dots "More options" menu.
+      const moreWrap = document.createElement("div");
+      moreWrap.className = "msg-more" + (isMine ? " msg-more--out" : "");
+
+      const moreBtn = document.createElement("button");
+      moreBtn.type = "button";
+      moreBtn.className = "msg-action-btn msg-more-btn";
+      moreBtn.setAttribute("aria-label", "More options");
+      moreBtn.title = "More options";
+      moreBtn.textContent = "⋮";
+
+      const menu = document.createElement("div");
+      menu.className = "msg-menu hidden";
+
+      const closeMenu = () => menu.classList.add("hidden");
+
+      const openMenu = (event) => {
+        event.stopPropagation();
+        document.querySelectorAll(".msg-menu").forEach((m) => {
+          if (m !== menu) m.classList.add("hidden");
+        });
+        menu.classList.toggle("hidden");
+      };
+
+      moreBtn.addEventListener("click", openMenu);
+
+      const addMenuItem = (icon, label, handler, condition = true) => {
+        if (!condition) return;
+        const item = document.createElement("button");
+        item.type = "button";
+        item.className = "msg-menu-item";
+        item.setAttribute("aria-label", label);
+        item.title = label;
+        item.innerHTML = `<span class="msg-menu-icon">${icon}</span><span class="msg-menu-text">${label}</span>`;
+        item.addEventListener("click", (event) => {
+          event.stopPropagation();
+          handler();
+          closeMenu();
+        });
+        menu.appendChild(item);
+      };
+
       if (isMine && msg.message_type === "text") {
-        addActionBtn(actions, "Edit", () => startEdit(msg));
+        addMenuItem("✏️", "Edit", () => startEdit(msg));
       }
-      addActionBtn(actions, "Del Me", () => deleteForMe(msg));
+      addMenuItem("📤", "Forward", () => openForwardDialog(msg));
+      addMenuItem("📋", "Copy", () => copyMessage(msg));
+      addMenuItem(
+        msg.is_starred ? "⭐" : "☆",
+        msg.is_starred ? "Unstar" : "Star",
+        () => toggleStar(msg),
+      );
+      addMenuItem(
+        msg.is_pinned ? "📌" : "📍",
+        msg.is_pinned ? "Unpin" : "Pin",
+        () => togglePin(msg),
+      );
+      addMenuItem("ℹ️", "Info", () => openInfoDialog(msg));
+      addMenuItem("🔔", "Mark unread", () => markMessageUnread(msg));
+      addMenuItem("🗑️", "Delete for me", () => deleteForMe(msg));
       if (isMine) {
-        addActionBtn(actions, "Del All", () => deleteForEveryone(msg));
+        addMenuItem("🗑️", "Delete for everyone", () => deleteForEveryone(msg));
       }
+
+      moreWrap.appendChild(moreBtn);
+      moreWrap.appendChild(menu);
+      actions.appendChild(moreWrap);
 
       li.append(bubble, actions);
       list.appendChild(li);
@@ -526,6 +715,17 @@
     const btn = document.createElement("button");
     btn.type = "button";
     btn.textContent = label;
+    btn.addEventListener("click", handler);
+    container.appendChild(btn);
+  }
+
+  function addIconBtn(container, icon, label, handler) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "msg-action-btn";
+    btn.setAttribute("aria-label", label);
+    btn.title = label;
+    btn.textContent = icon;
     btn.addEventListener("click", handler);
     container.appendChild(btn);
   }
@@ -851,6 +1051,13 @@
   function bindEvents() {
     setupDialogFallbacks();
 
+    // Close any open three-dots menu when clicking outside of it.
+    document.addEventListener("click", (event) => {
+      if (!event.target.closest(".msg-more")) {
+        document.querySelectorAll(".msg-menu").forEach((m) => m.classList.add("hidden"));
+      }
+    });
+
     const apiInput = $("api-base-url");
     apiInput.value = state.apiBase;
     apiInput.addEventListener("change", () => {
@@ -860,61 +1067,6 @@
 
     $("tab-login").addEventListener("click", () => switchAuthTab("login"));
     $("tab-register").addEventListener("click", () => switchAuthTab("register"));
-
-    $("login-form").addEventListener("submit", async (e) => {
-      e.preventDefault();
-      showAuthError("");
-      try {
-        const data = await apiFetch("/auth/login", {
-          method: "POST",
-          json: {
-            email: $("login-email").value.trim(),
-            password: $("login-password").value,
-          },
-        });
-        state.token = data.access_token;
-        localStorage.setItem("pulsechat_token", state.token);
-        await enterApp();
-      } catch (err) {
-        showAuthError(err.message);
-      }
-    });
-
-    $("register-form").addEventListener("submit", async (e) => {
-      e.preventDefault();
-      showAuthError("");
-      try {
-        await apiFetch("/auth/register", {
-          method: "POST",
-          json: {
-            username: $("reg-username").value.trim(),
-            email: $("reg-email").value.trim(),
-            password: $("reg-password").value,
-          },
-        });
-        const loginData = await apiFetch("/auth/login", {
-          method: "POST",
-          json: {
-            email: $("reg-email").value.trim(),
-            password: $("reg-password").value,
-          },
-        });
-        state.token = loginData.access_token;
-        localStorage.setItem("pulsechat_token", state.token);
-        await enterApp();
-      } catch (err) {
-        showAuthError(err.message);
-      }
-    });
-
-    $("btn-logout").addEventListener("click", () => {
-      localStorage.removeItem("pulsechat_token");
-      state.token = "";
-      state.user = null;
-      if (state.ws) state.ws.close();
-      $("app-shell").classList.add("hidden");
-      $("auth-screen").classList.remove("hidden");
-    });
 
     $("btn-refresh-chats").addEventListener("click", () => {
       loadConversations();
@@ -1031,6 +1183,17 @@
     });
     composerForm.addEventListener("submit", handleComposerSubmit);
   }
+
+  // Used by auth.js
+  window.pulse = {
+    state,
+    apiFetch,
+    enterApp,
+    showAuthError,
+    switchAuthTab,
+    saveTokens,
+    endSession,
+  };
 
   document.addEventListener("DOMContentLoaded", async () => {
     bindEvents();

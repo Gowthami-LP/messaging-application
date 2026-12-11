@@ -11,6 +11,18 @@ async def connect_database():
     users_collection = database["users"]
     await users_collection.create_index("email", unique=True)
     await users_collection.create_index("username", unique=True)
+    await database["sessions"].create_index("token_hash", unique=True)
+    await database["sessions"].create_index("used_hashes")
+    await database["sessions"].create_index("user_id")
+    # TTL indexes: MongoDB deletes these documents automatically.
+    await database["sessions"].create_index("expires_at", expireAfterSeconds=0)
+    await database["otps"].create_index(
+        [("user_id", 1), ("purpose", 1), ("created_at", -1)]
+    )
+    await database["otps"].create_index("created_at", expireAfterSeconds=3600)
+    await database["recoveries"].create_index("flow_hash", unique=True)
+    await database["recoveries"].create_index("recovery_hash")
+    await database["recoveries"].create_index("expires_at", expireAfterSeconds=0)
     messages_collection = database["messages"]
     await messages_collection.create_index(
         [("sender_id", 1), ("receiver_id", 1), ("created_at", -1)]

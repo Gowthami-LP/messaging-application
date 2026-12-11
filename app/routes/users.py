@@ -1,13 +1,26 @@
 import re
 
-from fastapi import APIRouter, Depends, Query
+from bson import ObjectId
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, Field
 
 from app.database.mongodb import database
 from app.schemas.user import UserSettingsUpdate
 from app.utils.dependencies import get_current_user
+from app.websocket.connection_manager import manager
 
 router = APIRouter(prefix="/users", tags=["Users"])
 users_collection = database["users"]
+reports_collection = database["user_reports"]
+
+
+class ProfileUpdate(BaseModel):
+    username: str = Field(min_length=3, max_length=30)
+
+
+class UserReport(BaseModel):
+    user_id: str
+    reason: str = Field(min_length=5, max_length=500)
 
 
 @router.get("/me")
@@ -16,8 +29,65 @@ async def get_profile(current_user: dict = Depends(get_current_user)):
         "id": str(current_user["_id"]),
         "username": current_user["username"],
         "email": current_user["email"],
+        "about": current_user.get("about", ""),
+        "avatar_url": current_user.get("avatar_url"),
         "read_receipts_enabled": current_user.get("read_receipts_enabled", True),
+        "notifications_enabled": current_user.get("notifications_enabled", False),
     }
+
+
+@router.patch("/me/profile")
+async def update_profile(
+    payload: ProfileUpdate, current_user: dict = Depends(get_current_user)
+):
+    username = payload.username.strip()
+    duplicate = await users_collection.find_one(
+        {"username": username, "_id": {"$ne": current_user["_id"]}}
+    )
+    if duplicate:
+        raise HTTPException(status_code=409, detail="Username is already taken")
+    await users_collection.update_one(
+        {"_id": current_user["_id"]}, {"$set": {"username": username}}
+    )
+    return {"id": str(current_user["_id"]), "username": username}
+
+
+@router.post("/{user_id}/block")
+async def block_user(user_id: str, current_user: dict = Depends(get_current_user)):
+    if not ObjectId.is_valid(user_id) or user_id == str(current_user["_id"]):
+        raise HTTPException(status_code=400, detail="Invalid user ID")
+    await users_collection.update_one(
+        {"_id": current_user["_id"]}, {"$addToSet": {"blocked_users": user_id}}
+    )
+    return {"blocked": True, "user_id": user_id}
+
+
+@router.delete("/{user_id}/block")
+async def unblock_user(user_id: str, current_user: dict = Depends(get_current_user)):
+    await users_collection.update_one(
+        {"_id": current_user["_id"]}, {"$pull": {"blocked_users": user_id}}
+    )
+    return {"blocked": False, "user_id": user_id}
+
+
+@router.post("/report")
+async def report_user(
+    payload: UserReport, current_user: dict = Depends(get_current_user)
+):
+    if not ObjectId.is_valid(payload.user_id) or payload.user_id == str(
+        current_user["_id"]
+    ):
+        raise HTTPException(status_code=400, detail="Invalid user ID")
+    if not await users_collection.find_one({"_id": ObjectId(payload.user_id)}):
+        raise HTTPException(status_code=404, detail="User not found")
+    await reports_collection.insert_one(
+        {
+            "reporter_id": str(current_user["_id"]),
+            "reported_user_id": payload.user_id,
+            "reason": payload.reason.strip(),
+        }
+    )
+    return {"reported": True}
 
 
 @router.patch("/me/settings")
@@ -25,14 +95,57 @@ async def update_profile_settings(
     payload: UserSettingsUpdate,
     current_user: dict = Depends(get_current_user),
 ):
+    settings = {}
+
+    if payload.read_receipts_enabled is not None:
+        settings["read_receipts_enabled"] = payload.read_receipts_enabled
+
+    if payload.notifications_enabled is not None:
+        settings["notifications_enabled"] = payload.notifications_enabled
+
+    if not settings:
+        raise HTTPException(
+            status_code=400,
+            detail="At least one setting must be provided",
+        )
+
     await users_collection.update_one(
         {"_id": current_user["_id"]},
-        {"$set": {"read_receipts_enabled": payload.read_receipts_enabled}},
+        {"$set": settings},
     )
+
     return {
         "id": str(current_user["_id"]),
-        "read_receipts_enabled": payload.read_receipts_enabled,
+        **settings,
     }
+
+
+@router.get("/{user_id}/presence")
+async def get_user_presence(
+    user_id: str, current_user: dict = Depends(get_current_user)
+):
+    if not ObjectId.is_valid(user_id):
+        raise HTTPException(status_code=400, detail="Invalid user ID")
+    user = await users_collection.find_one({"_id": ObjectId(user_id)}, {"username": 1})
+    if user is None:
+        raise HTTPException(status_code=404, detail="User not found")
+    return {"user_id": user_id, "online": user_id in manager.active_connections}
+
+
+@router.get("/me/blocked")
+async def list_blocked_users(current_user: dict = Depends(get_current_user)):
+    ids = [
+        item
+        for item in current_user.get("blocked_users", [])
+        if ObjectId.is_valid(item)
+    ]
+    users = await users_collection.find(
+        {"_id": {"$in": [ObjectId(item) for item in ids]}}, {"username": 1, "email": 1}
+    ).to_list(length=100)
+    return [
+        {"id": str(user["_id"]), "username": user["username"], "email": user["email"]}
+        for user in users
+    ]
 
 
 @router.get("")
@@ -40,7 +153,13 @@ async def list_users(
     q: str | None = Query(default=None, max_length=50),
     current_user: dict = Depends(get_current_user),
 ):
-    query: dict = {"_id": {"$ne": current_user["_id"]}}
+    excluded = [current_user["_id"]]
+    excluded.extend(
+        ObjectId(item)
+        for item in current_user.get("blocked_users", [])
+        if ObjectId.is_valid(item)
+    )
+    query: dict = {"_id": {"$nin": excluded}}
     if q and q.strip():
         escaped = re.escape(q.strip())
         query["$or"] = [
@@ -62,6 +181,7 @@ async def list_users(
             "id": str(user["_id"]),
             "username": user["username"],
             "email": user["email"],
+            "avatar_url": user.get("avatar_url"),
         }
         for user in users
     ]

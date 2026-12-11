@@ -16,6 +16,24 @@ class Settings(BaseSettings):
     PROCESS_POOL_WORKERS: int = 2
     DISAPPEARING_CLEANUP_INTERVAL_SECONDS: int = 15
 
+    # Login security
+    OTP_PEPPER: str
+    REFRESH_TOKEN_EXPIRE_DAYS: int = 7
+    OTP_EXPIRE_MINUTES: int = 10
+    OTP_MAX_ATTEMPTS: int = 5
+    OTP_RESEND_COOLDOWN_SECONDS: int = 60
+    OTP_MAX_PER_HOUR: int = 5
+    SECURITY_ANSWER_MAX_ATTEMPTS: int = 5
+    RATE_LIMIT_ENABLED: bool = True
+
+    # Email: "console" prints the code, "smtp" sends it
+    EMAIL_BACKEND: str = "console"
+    SMTP_HOST: str = "smtp.gmail.com"
+    SMTP_PORT: int = 587
+    SMTP_USERNAME: str = ""
+    SMTP_PASSWORD: str = ""
+    SMTP_FROM: str = ""
+
     model_config = SettingsConfigDict(
         env_file=".env",
         extra="ignore",

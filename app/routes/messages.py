@@ -19,6 +19,7 @@ from fastapi.responses import FileResponse
 
 from app.config.settings import settings
 from app.database.mongodb import database
+from app.routes.groups import broadcast_group
 from app.schemas.message import MessageCreate, MessageResponse, MessageUpdate
 from app.services.concurrency_service import concurrency_manager
 from app.services.message_service import (
@@ -28,6 +29,7 @@ from app.services.message_service import (
     delete_message_for_me,
     deliver_message_realtime,
     edit_message,
+    get_or_create_direct_conversation,
     mark_messages_read,
     purge_expired_messages,
     resolve_disappearing_expiry,
@@ -46,6 +48,7 @@ messages_collection = database["messages"]
 users_collection = database["users"]
 starred_messages_collection = database["starred_messages"]
 pinned_messages_collection = database["pinned_messages"]
+conversations_collection = database["conversations"]
 
 ALLOWED_MEDIA_EXTENSIONS = {
     ".png",
@@ -93,7 +96,9 @@ def _classify_media_category(content_type: str, extension: str) -> str:
     return "document"
 
 
-async def _validate_receiver(receiver_id: str) -> dict[str, Any]:
+async def _validate_receiver(
+    receiver_id: str, sender_id: str | None = None
+) -> dict[str, Any]:
     if not ObjectId.is_valid(receiver_id):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -105,6 +110,16 @@ async def _validate_receiver(receiver_id: str) -> dict[str, Any]:
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Receiver not found",
         )
+    if sender_id and (sender_id in recipient.get("blocked_users", [])):
+        raise HTTPException(status_code=403, detail="You cannot message this user")
+    if sender_id:
+        sender = await users_collection.find_one(
+            {"_id": ObjectId(sender_id)}, {"blocked_users": 1}
+        )
+        if receiver_id in (sender or {}).get("blocked_users", []):
+            raise HTTPException(
+                status_code=403, detail="Unblock this user before messaging"
+            )
     return recipient
 
 
@@ -166,7 +181,10 @@ async def send_message(
             detail="Message content cannot be empty",
         )
 
-    await _validate_receiver(payload.receiver_id)
+    await _validate_receiver(payload.receiver_id, sender_id)
+    conversation = await get_or_create_direct_conversation(
+        sender_id, payload.receiver_id
+    )
     expires_at = await resolve_disappearing_expiry(
         sender_id,
         payload.receiver_id,
@@ -178,6 +196,7 @@ async def send_message(
         content,
         reply_to=payload.reply_to,
         expires_at=expires_at,
+        conversation_id=str(conversation["_id"]),
     )
     await deliver_message_realtime(message)
     return _message_response(message, current_user_id=sender_id)
@@ -197,7 +216,8 @@ async def share_media_or_document(
     current_user: dict = Depends(get_current_user),
 ):
     sender_id = str(current_user["_id"])
-    await _validate_receiver(receiver_id)
+    await _validate_receiver(receiver_id, sender_id)
+    conversation = await get_or_create_direct_conversation(sender_id, receiver_id)
     file_bytes, original_name, content_type = await _validate_upload(
         file,
         ALLOWED_MEDIA_EXTENSIONS,
@@ -244,6 +264,7 @@ async def share_media_or_document(
         reply_to=reply_to,
         attachment=attachment,
         expires_at=expires_at,
+        conversation_id=str(conversation["_id"]),
     )
     await deliver_message_realtime(message)
     return _message_response(message, current_user_id=sender_id)
@@ -263,7 +284,8 @@ async def send_voice_message(
     current_user: dict = Depends(get_current_user),
 ):
     sender_id = str(current_user["_id"])
-    await _validate_receiver(receiver_id)
+    await _validate_receiver(receiver_id, sender_id)
+    conversation = await get_or_create_direct_conversation(sender_id, receiver_id)
     file_bytes, original_name, content_type = await _validate_upload(
         file,
         ALLOWED_VOICE_EXTENSIONS,
@@ -311,6 +333,7 @@ async def send_voice_message(
         reply_to=reply_to,
         attachment=attachment,
         expires_at=expires_at,
+        conversation_id=str(conversation["_id"]),
     )
     await deliver_message_realtime(message)
     return _message_response(message, current_user_id=sender_id)
@@ -332,6 +355,7 @@ async def download_media(
     message = await messages_collection.find_one(
         {
             "attachment.stored_filename": safe_name,
+            "conversation_type": "direct",
             "$or": [
                 {"sender_id": user_id},
                 {"receiver_id": user_id},
@@ -402,6 +426,8 @@ async def search_messages(
         messages_collection.find(
             {
                 **participant_filter,
+                "conversation_type": "direct",
+                "group_id": {"$exists": False},
                 "content": {
                     "$regex": re.escape(q),
                     "$options": "i",
@@ -456,7 +482,9 @@ async def get_starred_messages(current_user: dict = Depends(get_current_user)):
         await messages_collection.find(
             {
                 "_id": {"$in": object_ids},
+                "conversation_type": "direct",
                 "$or": [{"sender_id": user_id}, {"receiver_id": user_id}],
+                "group_id": {"$exists": False},
                 "deleted_for": {"$ne": user_id},
                 "is_deleted_for_everyone": {"$ne": True},
                 **active_expiry_filter(),
@@ -516,6 +544,8 @@ async def get_pinned_messages(
         await messages_collection.find(
             {
                 "_id": {"$in": object_ids},
+                "conversation_type": "direct",
+                "group_id": {"$exists": False},
                 **participant_filter,
                 "deleted_for": {"$ne": user_id},
                 "is_deleted_for_everyone": {"$ne": True},
@@ -548,9 +578,17 @@ async def mark_chat_messages_read(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Invalid user ID",
         )
+    user_id = str(current_user["_id"])
+    conversation = await conversations_collection.find_one(
+        {
+            "participants": {"$all": [user_id, other_user_id], "$size": 2},
+            "$or": [{"type": "direct"}, {"type": {"$exists": False}}],
+        }
+    )
+    if conversation is None:
+        raise HTTPException(status_code=404, detail="Conversation not found")
     summary = await mark_messages_read(
-        str(current_user["_id"]),
-        other_user_id=other_user_id,
+        user_id, conversation_id=str(conversation["_id"])
     )
     return {"message": "Messages marked as read", **summary}
 
@@ -603,18 +641,19 @@ async def update_message(
             detail="Message not found or you are not its sender",
         )
 
-    await manager.send_personal_message(
-        message["receiver_id"],
-        {
-            "type": "message_edited",
-            "id": str(message["_id"]),
-            "content": message["content"],
-            "edited": True,
-            "edited_at": (
-                message["edited_at"].isoformat() if message.get("edited_at") else None
-            ),
-        },
-    )
+    edit_event = {
+        "type": "message_edited",
+        "id": str(message["_id"]),
+        "content": message["content"],
+        "edited": True,
+        "edited_at": (
+            message["edited_at"].isoformat() if message.get("edited_at") else None
+        ),
+    }
+    if message.get("group_id"):
+        await broadcast_group(message["group_id"], edit_event, exclude_user=user_id)
+    else:
+        await manager.send_personal_message(message["receiver_id"], edit_event)
     return _message_response(message, current_user_id=user_id)
 
 
@@ -661,14 +700,17 @@ async def remove_message_for_everyone(
     await starred_messages_collection.delete_many({"message_id": message_id})
 
     if existing:
-        await manager.send_personal_message(
-            existing["receiver_id"],
-            {
-                "type": "message_deleted",
-                "id": message_id,
-                "sender_id": user_id,
-            },
-        )
+        delete_event = {
+            "type": "message_deleted",
+            "id": message_id,
+            "sender_id": user_id,
+        }
+        if existing.get("group_id"):
+            await broadcast_group(
+                existing["group_id"], delete_event, exclude_user=user_id
+            )
+        else:
+            await manager.send_personal_message(existing["receiver_id"], delete_event)
     return {"detail": "Message deleted for everyone"}
 
 
@@ -689,10 +731,12 @@ async def export_chat_history(
     messages = (
         await messages_collection.find(
             {
+                "conversation_type": "direct",
                 "$or": [
                     {"sender_id": user_id, "receiver_id": other_user_id},
                     {"sender_id": other_user_id, "receiver_id": user_id},
                 ],
+                "group_id": {"$exists": False},
                 "deleted_for": {"$ne": user_id},
                 "is_deleted_for_everyone": {"$ne": True},
                 **active_expiry_filter(),
@@ -719,10 +763,59 @@ async def export_chat_history(
     )
 
 
-@router.get(
-    "/{other_user_id}",
-    response_model=list[MessageResponse],
-)
+async def _direct_history(
+    conversation_id: str, current_user_id: str, limit: int
+) -> list[MessageResponse]:
+    conversation = await conversations_collection.find_one(
+        {
+            "_id": ObjectId(conversation_id),
+            "participants": current_user_id,
+            "$or": [{"type": "direct"}, {"type": {"$exists": False}}],
+        }
+    )
+    if conversation is None:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    messages = (
+        await messages_collection.find(
+            {
+                "conversation_id": conversation_id,
+                "conversation_type": "direct",
+                "group_id": {"$exists": False},
+                "deleted_for": {"$ne": current_user_id},
+                "is_deleted_for_everyone": {"$ne": True},
+                **active_expiry_filter(),
+            }
+        )
+        .sort([("created_at", -1), ("_id", -1)])
+        .limit(limit)
+        .to_list(length=limit)
+    )
+    messages.reverse()
+    msg_ids = [str(message["_id"]) for message in messages]
+    starred_ids, pinned_ids = await _get_star_and_pin_sets(current_user_id, msg_ids)
+    return [
+        _message_response(
+            message,
+            current_user_id=current_user_id,
+            starred_ids=starred_ids,
+            pinned_ids=pinned_ids,
+        )
+        for message in messages
+    ]
+
+
+@router.get("/conversation/{conversation_id}", response_model=list[MessageResponse])
+async def get_conversation_history(
+    conversation_id: str,
+    limit: int = Query(default=50, ge=1, le=100),
+    current_user: dict = Depends(get_current_user),
+):
+    if not ObjectId.is_valid(conversation_id):
+        raise HTTPException(status_code=400, detail="Invalid conversation ID")
+    return await _direct_history(conversation_id, str(current_user["_id"]), limit)
+
+
+@router.get("/{other_user_id}", response_model=list[MessageResponse])
 async def get_chat_history(
     other_user_id: str,
     limit: int = Query(default=50, ge=1, le=100),
@@ -737,40 +830,15 @@ async def get_chat_history(
         ) from None
 
     current_user_id = str(current_user["_id"])
-    messages = (
-        await messages_collection.find(
-            {
-                "$or": [
-                    {
-                        "sender_id": current_user_id,
-                        "receiver_id": other_user_id,
-                    },
-                    {
-                        "sender_id": other_user_id,
-                        "receiver_id": current_user_id,
-                    },
-                ],
-                "deleted_for": {"$ne": current_user_id},
-                "is_deleted_for_everyone": {"$ne": True},
-                **active_expiry_filter(),
-            }
-        )
-        .sort([("created_at", -1), ("_id", -1)])
-        .limit(limit)
-        .to_list(length=limit)
+    conversation = await conversations_collection.find_one(
+        {
+            "participants": {"$all": [current_user_id, other_user_id], "$size": 2},
+            "$or": [{"type": "direct"}, {"type": {"$exists": False}}],
+        }
     )
-    messages.reverse()
-    msg_ids = [str(m["_id"]) for m in messages]
-    starred_ids, pinned_ids = await _get_star_and_pin_sets(current_user_id, msg_ids)
-    return [
-        _message_response(
-            message,
-            current_user_id=current_user_id,
-            starred_ids=starred_ids,
-            pinned_ids=pinned_ids,
-        )
-        for message in messages
-    ]
+    if conversation is None:
+        return []
+    return await _direct_history(str(conversation["_id"]), current_user_id, limit)
 
 
 def _message_response(
