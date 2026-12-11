@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="color-scheme" content="light dark">
   <title>PulseChat — Real-Time Messaging</title>
-  <link rel="stylesheet" href="styles.css?v=20261209-chat-layout">
+  <link rel="stylesheet" href="styles.css">
 </head>
 <body>
   <div id="status-announcer" class="visually-hidden" role="status" aria-live="polite"></div>
@@ -33,14 +33,15 @@
 
       <form id="login-form" class="auth-form">
         <div class="field-group">
-          <label for="login-email">Email</label>
-          <input id="login-email" name="email" type="email" autocomplete="email" autocorrect="off" autocapitalize="none" spellcheck="false" required>
+          <label for="login-email">Email or username</label>
+          <input id="login-email" name="email" type="text" autocomplete="username" autocorrect="off" autocapitalize="none" spellcheck="false" required>
         </div>
         <div class="field-group">
           <label for="login-password">Password</label>
           <input id="login-password" name="password" type="password" autocomplete="current-password" required>
         </div>
         <button type="submit" class="btn primary">Sign in</button>
+        <button id="btn-forgot" type="button" class="btn ghost">Forgot password?</button>
       </form>
 
       <form id="register-form" class="auth-form hidden">
@@ -53,12 +54,60 @@
           <input id="reg-email" name="email" type="email" autocomplete="email" autocorrect="off" autocapitalize="none" spellcheck="false" required>
         </div>
         <div class="field-group">
-          <label for="reg-password">Password (min 8 chars)</label>
+          <label for="reg-password">Password (8+, with A-Z, a-z, number, symbol)</label>
           <input id="reg-password" name="password" type="password" minlength="8" maxlength="72" autocomplete="new-password" required>
         </div>
         <button type="submit" class="btn primary">Create account</button>
       </form>
 
+      <form id="verify-form" class="auth-form hidden">
+        <div class="field-group">
+          <label for="verify-otp">Email verification code</label>
+          <input id="verify-otp" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" required>
+        </div>
+        <button type="submit" class="btn primary">Verify email</button>
+        <button id="btn-resend" type="button" class="btn ghost">Resend code</button>
+        <button type="button" class="btn ghost" data-back>Back to sign in</button>
+      </form>
+
+      <form id="forgot-form" class="auth-form hidden">
+        <div class="field-group">
+          <label for="forgot-email">Registered email</label>
+          <input id="forgot-email" type="email" autocomplete="email" required>
+        </div>
+        <button type="submit" class="btn primary">Send recovery code</button>
+        <button type="button" class="btn ghost" data-back>Back to sign in</button>
+      </form>
+
+      <form id="reset-otp-form" class="auth-form hidden">
+        <div class="field-group">
+          <label for="reset-otp">Recovery code</label>
+          <input id="reset-otp" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" required>
+        </div>
+        <button type="submit" class="btn primary">Verify code</button>
+        <button type="button" class="btn ghost" data-back>Back to sign in</button>
+      </form>
+
+      <form id="answers-form" class="auth-form hidden">
+        <div id="answers-fields" class="field-group"></div>
+        <button type="submit" class="btn primary">Check answers</button>
+        <button type="button" class="btn ghost" data-back>Back to sign in</button>
+      </form>
+
+      <form id="new-password-form" class="auth-form hidden">
+        <div class="field-group">
+          <label for="new-password">New password</label>
+          <input id="new-password" type="password" autocomplete="new-password" minlength="8" maxlength="72" required>
+        </div>
+        <div class="field-group">
+          <label for="confirm-password">Confirm new password</label>
+          <input id="confirm-password" type="password" autocomplete="new-password" required>
+        </div>
+        <button type="submit" class="btn primary">Reset password</button>
+        <button type="button" class="btn ghost" data-back>Back to sign in</button>
+      </form>
+
+      <p id="auth-notice" class="subtitle hidden" role="status"></p>
       <p id="auth-error" class="error-banner hidden" role="alert"></p>
     </div>
   </section>
@@ -75,9 +124,8 @@
         <button id="btn-starred" type="button" class="btn ghost">Starred</button>
         <button id="btn-read-receipts" type="button" class="btn ghost" aria-pressed="true">Read Receipts: On</button>
         <button id="btn-workers" type="button" class="btn ghost">Workers</button>
-        <button id="btn-profile" type="button" class="btn ghost">Profile</button>
-        <button id="btn-notifications" type="button" class="btn ghost">Notifications</button>
         <span id="current-user-label" class="user-chip"></span>
+        <button id="btn-account" type="button" class="btn ghost">Account</button>
         <button id="btn-logout" type="button" class="btn subtle">Sign out</button>
       </div>
     </header>
@@ -110,17 +158,17 @@
 
         <div class="sidebar-section">
           <div class="section-header">
-            <h2>Groups</h2>
-            <button id="btn-create-group" type="button" class="btn small ghost" title="Create group" aria-label="Create group">＋</button>
+            <h2>Directory</h2>
           </div>
-          <ul id="groups-list" class="chat-list"></ul>
+          <ul id="users-list" class="chat-list"></ul>
         </div>
 
         <div class="sidebar-section">
           <div class="section-header">
-            <h2>Directory</h2>
+            <h2>Groups</h2>
+            <button id="btn-create-group" type="button" class="btn small ghost">New Group</button>
           </div>
-          <ul id="users-list" class="chat-list"></ul>
+          <ul id="groups-list" class="chat-list"></ul>
         </div>
       </aside>
 
@@ -131,15 +179,12 @@
         </div>
 
         <section id="active-chat" class="active-chat hidden" aria-label="Active conversation">
-          <header id="chat-header" class="chat-header">
+          <header class="chat-header">
             <div class="chat-peer">
               <h1 id="chat-peer-name">Conversation</h1>
               <p id="chat-peer-status" class="peer-meta"></p>
             </div>
             <div class="chat-controls">
-              <button id="btn-add-members" type="button" class="btn small ghost" hidden>Add members</button>
-              <button id="btn-group-info" type="button" class="btn small ghost" hidden>Group info</button>
-              <button id="btn-call" type="button" class="btn small">📞 Call</button>
               <label for="disappearing-select" class="inline-label">Disappearing</label>
               <select id="disappearing-select" class="select-compact">
                 <option value="0">Off</option>
@@ -148,6 +193,7 @@
                 <option value="3600">1 hour</option>
                 <option value="86400">24 hours</option>
               </select>
+              <button id="btn-call" type="button" class="btn small ghost" title="Voice/Video call">📞 Call</button>
               <button id="btn-pinned" type="button" class="btn small ghost">Pinned</button>
               <button id="btn-mark-conv-unread" type="button" class="btn small ghost">Mark Unread</button>
               <button id="btn-export-chat" type="button" class="btn small ghost">Export</button>
@@ -177,8 +223,6 @@
             <button id="btn-cancel-edit" type="button" class="btn small ghost">Cancel</button>
           </div>
 
-          <p id="chat-send-error" class="send-error hidden" role="alert"></p>
-
           <form id="composer-form" class="composer">
             <input id="media-file-input" type="file" class="visually-hidden" accept="image/*,video/*,.pdf,.txt,.csv,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.zip">
             <input id="voice-file-input" type="file" class="visually-hidden" accept="audio/*">
@@ -186,7 +230,6 @@
             <button id="btn-attach-media" type="button" class="btn subtle" title="Share media or document">File</button>
             <button id="btn-record-voice" type="button" class="btn subtle" title="Record voice message">Voice</button>
             <button id="btn-upload-voice" type="button" class="btn subtle" title="Upload audio file">Audio</button>
-            <button id="btn-emoji" type="button" class="btn subtle" title="Add reaction">😊</button>
 
             <label for="message-input" class="visually-hidden">Message</label>
             <textarea id="message-input" rows="1" maxlength="5000" placeholder="Type a message... (Enter to send, Shift+Enter for newline)"></textarea>
@@ -197,13 +240,6 @@
       </main>
     </div>
   </div>
-
-  <dialog id="emoji-dialog" closedby="any" aria-label="Choose a reaction"><div class="emoji-picker" id="emoji-picker"></div></dialog>
-  <dialog id="call-dialog" aria-labelledby="call-title"><div class="dialog-head"><h1 id="call-title">Voice call</h1><button id="btn-end-call" class="btn small">End call</button></div><p id="call-status">Connecting…</p><audio id="remote-audio" autoplay></audio></dialog>
-  <dialog id="profile-dialog"><form id="profile-form" class="auth-form"><h2>Profile</h2><label for="profile-username">Display name</label><input id="profile-username" required minlength="3" maxlength="30"><p id="profile-email"></p><button class="btn primary">Save profile</button><button id="btn-block-user" type="button" class="btn">Block this user</button><button id="btn-report-user" type="button" class="btn">Report this user</button><button type="button" class="btn" onclick="this.closest('dialog').close()">Close</button></form></dialog>
-  <dialog id="group-dialog"><form id="group-form" class="auth-form"><h2>Create a group</h2><label for="group-name">Group name</label><input id="group-name" minlength="2" maxlength="80" required><fieldset id="group-member-options"><legend>Choose members</legend></fieldset><button class="btn primary">Create group</button><button id="btn-cancel-group" type="button" class="btn">Cancel</button></form></dialog>
-  <dialog id="add-members-dialog"><form id="add-members-form" class="auth-form"><h2>Add group members</h2><fieldset id="add-member-options"><legend>Select people to add</legend></fieldset><p id="add-members-error" class="error-banner hidden" role="alert"></p><button id="btn-confirm-add-members" class="btn primary">Add Members</button><button id="btn-cancel-add-members" type="button" class="btn">Cancel</button></form></dialog>
-  <dialog id="group-info-dialog"><div class="auth-form"><h2 id="group-info-name">Group information</h2><p id="group-info-description"></p><p id="group-info-count"></p><ul id="group-info-members" class="compact-list"></ul><button id="btn-info-add-members" type="button" class="btn">Add Members</button><label for="group-edit-name">Group name</label><input id="group-edit-name" maxlength="80"><label for="group-edit-description">Description</label><textarea id="group-edit-description" maxlength="500"></textarea><button id="btn-save-group" type="button" class="btn primary">Save details</button><button id="btn-leave-group" type="button" class="btn">Leave group</button><button id="btn-close-group-info" type="button" class="btn">Close</button></div></dialog>
 
   <!-- Dialog: Message Info -->
   <dialog id="info-dialog" closedby="any" aria-labelledby="info-dialog-title">
@@ -222,6 +258,22 @@
     </div>
     <p id="forward-preview" class="dialog-preview"></p>
     <ul id="forward-users-list" class="compact-list"></ul>
+  </dialog>
+
+  <!-- Dialog: Call -->
+  <dialog id="call-dialog" closedby="any" aria-labelledby="call-dialog-title">
+    <div class="dialog-head">
+      <h1 id="call-dialog-title">Incoming Call</h1>
+      <form method="dialog"><button type="submit" class="btn small ghost">Decline</button></form>
+    </div>
+    <p id="call-caller-name" class="dialog-preview"></p>
+    <div class="call-status" id="call-status">Ringing...</div>
+    <div class="dialog-actions">
+      <button id="btn-accept-call" type="button" class="btn small primary">Accept</button>
+      <button id="btn-decline-call" type="button" class="btn small subtle">Decline</button>
+    </div>
+    <div id="call-local-video" class="call-video"></div>
+    <div id="call-remote-video" class="call-video"></div>
   </dialog>
 
   <!-- Dialog: Starred / Pinned List -->
@@ -245,7 +297,82 @@
     </div>
   </dialog>
 
-  <script src="app.js?v=20261209-add-member-visible" defer></script>
+  <!-- Dialog: Account security -->
+  <dialog id="account-dialog" closedby="any" aria-labelledby="account-dialog-title">
+    <div class="dialog-head">
+      <h1 id="account-dialog-title">Account Security</h1>
+      <form method="dialog"><button type="submit" class="btn small ghost">Close</button></form>
+    </div>
+    <p id="account-message" class="dialog-preview" role="status"></p>
+    <form id="security-form" class="auth-form">
+      <h2>Security questions</h2>
+      <div class="field-group">
+        <label>Question 1</label>
+        <select required></select><input type="password" data-answer minlength="2" maxlength="70" placeholder="Your answer" required>
+      </div>
+      <div class="field-group">
+        <label>Question 2</label>
+        <select required></select><input type="password" data-answer minlength="2" maxlength="70" placeholder="Your answer" required>
+      </div>
+      <div class="field-group">
+        <label>Question 3</label>
+        <select required></select><input type="password" data-answer minlength="2" maxlength="70" placeholder="Your answer" required>
+      </div>
+      <div class="field-group">
+        <label for="security-current-password">Current password (only when changing answers)</label>
+        <input id="security-current-password" type="password" autocomplete="current-password">
+      </div>
+      <button type="submit" class="btn primary">Save questions</button>
+    </form>
+    <form id="change-password-form" class="auth-form">
+      <h2>Change password</h2>
+      <div class="field-group">
+        <label for="change-current">Current password</label>
+        <input id="change-current" type="password" autocomplete="current-password" required>
+      </div>
+      <div class="field-group">
+        <label for="change-new">New password</label>
+        <input id="change-new" type="password" autocomplete="new-password" minlength="8" maxlength="72" required>
+      </div>
+      <div class="field-group">
+        <label for="change-confirm">Confirm new password</label>
+        <input id="change-confirm" type="password" autocomplete="new-password" required>
+      </div>
+      <button type="submit" class="btn primary">Change password</button>
+    </form>
+  </dialog>
+
+  <!-- Dialog: Create Group -->
+  <dialog id="create-group-dialog" closedby="any" aria-labelledby="create-group-dialog-title">
+    <div class="dialog-head">
+      <h1 id="create-group-dialog-title">Create Group</h1>
+      <form method="dialog"><button type="submit" class="btn small ghost">Close</button></form>
+    </div>
+    <form id="create-group-form" class="auth-form">
+      <div class="field-group">
+        <label for="group-name">Group name</label>
+        <input id="group-name" type="text" minlength="2" maxlength="80" placeholder="e.g. Project Team" required>
+      </div>
+      <div class="field-group">
+        <label>Members</label>
+        <div id="group-members-picker" class="compact-list"></div>
+        <p class="subtitle">Select members to add. You can add more later from group info.</p>
+      </div>
+      <button type="submit" class="btn primary">Create group</button>
+    </form>
+  </dialog>
+
+  <!-- Dialog: Group Info / Members -->
+  <dialog id="group-info-dialog" closedby="any" aria-labelledby="group-info-dialog-title">
+    <div class="dialog-head">
+      <h1 id="group-info-dialog-title">Group Info</h1>
+      <form method="dialog"><button type="submit" class="btn small ghost">Close</button></form>
+    </div>
+    <div id="group-info-body"></div>
+  </dialog>
+
+  <script src="app.js?v=auth-1" defer></script>
+  <script src="auth.js?v=auth-1" defer></script>
 </body>
 </html>
 

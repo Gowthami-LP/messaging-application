@@ -95,10 +95,25 @@ async def update_profile_settings(
     payload: UserSettingsUpdate,
     current_user: dict = Depends(get_current_user),
 ):
-    settings = {"read_receipts_enabled": payload.read_receipts_enabled}
+    settings = {}
+
+    if payload.read_receipts_enabled is not None:
+        settings["read_receipts_enabled"] = payload.read_receipts_enabled
+
     if payload.notifications_enabled is not None:
         settings["notifications_enabled"] = payload.notifications_enabled
-    await users_collection.update_one({"_id": current_user["_id"]}, {"$set": settings})
+
+    if not settings:
+        raise HTTPException(
+            status_code=400,
+            detail="At least one setting must be provided",
+        )
+
+    await users_collection.update_one(
+        {"_id": current_user["_id"]},
+        {"$set": settings},
+    )
+
     return {
         "id": str(current_user["_id"]),
         **settings,

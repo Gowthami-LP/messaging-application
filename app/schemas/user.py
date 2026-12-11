@@ -1,5 +1,7 @@
 from pydantic import BaseModel, EmailStr, Field, field_validator
 
+from app.utils.auth_helpers import check_password_strength
+
 
 class UserRegister(BaseModel):
     username: str = Field(
@@ -14,22 +16,8 @@ class UserRegister(BaseModel):
 
     @field_validator("password")
     @classmethod
-    def password_fits_bcrypt(cls, password: str) -> str:
-        if len(password.encode("utf-8")) > 72:
-            raise ValueError("Password must be at most 72 bytes")
-        return password
-
-
-class UserLogin(BaseModel):
-    email: EmailStr
-    password: str
-
-    @field_validator("password")
-    @classmethod
-    def password_fits_bcrypt(cls, password: str) -> str:
-        if len(password.encode("utf-8")) > 72:
-            raise ValueError("Password must be at most 72 bytes")
-        return password
+    def strong_password(cls, password: str) -> str:
+        return check_password_strength(password)
 
 
 class UserResponse(BaseModel):
@@ -39,5 +27,5 @@ class UserResponse(BaseModel):
 
 
 class UserSettingsUpdate(BaseModel):
-    read_receipts_enabled: bool
+    read_receipts_enabled: bool | None = None
     notifications_enabled: bool | None = None
