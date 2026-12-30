@@ -3,6 +3,7 @@ import re
 from bson import ObjectId
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
+from pymongo.errors import DuplicateKeyError
 
 from app.database.mongodb import database
 from app.schemas.user import UserSettingsUpdate
@@ -52,9 +53,14 @@ async def update_current_user_profile(
     )
     if duplicate:
         raise HTTPException(status_code=409, detail="Username is already taken")
-    await users_collection.update_one(
-        {"_id": current_user["_id"]}, {"$set": {"username": username}}
-    )
+    try:
+        await users_collection.update_one(
+            {"_id": current_user["_id"]}, {"$set": {"username": username}}
+        )
+    except DuplicateKeyError:
+        raise HTTPException(
+            status_code=409, detail="Username is already taken"
+        ) from None
     return {"id": str(current_user["_id"]), "username": username}
 
 
