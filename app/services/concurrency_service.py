@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from app.config.settings import settings
+from app.utils.logging_config import log_activity
 
 
 class ConcurrencyManager:
@@ -125,6 +126,7 @@ class ConcurrencyManager:
             "metadata": metadata or {},
         }
         self._audit_queue.put(entry)
+        log_activity(event_type, details=metadata)
 
     async def run_in_thread_pool(
         self,

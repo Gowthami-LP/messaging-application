@@ -23,6 +23,7 @@ from app.services.email_service import send_otp_email
 from app.services.otp_service import consume_otp, issue_otp
 from app.utils.auth_helpers import generate_token, hash_token, rate_limit
 from app.utils.dependencies import get_current_user
+from app.utils.logging_config import log_activity
 from app.utils.security import hash_password, verify_password
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
@@ -48,6 +49,7 @@ async def _log_signup(email: str, outcome: str) -> None:
     dependencies=limited(5),
 )
 async def register_user(user: UserRegister, tasks: BackgroundTasks):
+    """Create a new user account and send an email verification OTP code."""
     email = str(user.email)
     duplicate = HTTPException(409, "Email or username already exists")
     if await users_collection.find_one(
@@ -72,6 +74,7 @@ async def register_user(user: UserRegister, tasks: BackgroundTasks):
     await _log_signup(email, "success")
 
     user_id = str(result.inserted_id)
+    log_activity("auth_register", user_id=user_id, details={"username": user.username})
     otp = await issue_otp(user_id, "verify")
     if otp:
         tasks.add_task(send_otp_email, email, otp, "verify")
@@ -80,6 +83,7 @@ async def register_user(user: UserRegister, tasks: BackgroundTasks):
 
 @router.post("/verify-email", dependencies=limited(10))
 async def verify_email(payload: OtpRequest):
+    """Verify a user's email address using the 6-digit OTP sent on signup."""
     account = await users_collection.find_one({"email": str(payload.email)})
     if (
         account is None
@@ -90,11 +94,13 @@ async def verify_email(payload: OtpRequest):
     await users_collection.update_one(
         {"_id": account["_id"]}, {"$set": {"is_verified": True}}
     )
+    log_activity("auth_email_verified", user_id=str(account["_id"]))
     return {"message": "Email verified. You can now sign in."}
 
 
 @router.post("/resend-verification", dependencies=limited(5))
-async def resend_verification(payload: EmailRequest, tasks: BackgroundTasks):
+async def resend_verification_code(payload: EmailRequest, tasks: BackgroundTasks):
+    """Issue and send a new email verification OTP if the account is still unverified."""
     email = str(payload.email)
     account = await users_collection.find_one({"email": email})
     if account and not account.get("is_verified", True):
@@ -106,6 +112,7 @@ async def resend_verification(payload: EmailRequest, tasks: BackgroundTasks):
 
 @router.post("/login", dependencies=limited(10))
 async def login_user(payload: LoginRequest):
+    """Authenticate by email or username and password, returning session tokens."""
     identifier = payload.username_or_email.strip()
     account = await users_collection.find_one({"email": identifier})
     if account is None:
@@ -125,11 +132,13 @@ async def login_user(payload: LoginRequest):
     user_id = str(account["_id"])
     tokens = await session_service.create_session(user_id)
     tokens["security_setup_required"] = await get_answers(user_id) is None
+    log_activity("auth_login", user_id=user_id)
     return tokens
 
 
 @router.get("/me")
-async def me(current_user: dict = Depends(get_current_user)):
+async def get_authenticated_user(current_user: dict = Depends(get_current_user)):
+    """Return basic identity fields for the currently authenticated session."""
     return {
         "id": str(current_user["_id"]),
         "username": current_user["username"],
@@ -138,7 +147,11 @@ async def me(current_user: dict = Depends(get_current_user)):
 
 
 @router.post("/refresh", dependencies=limited(20))
-async def refresh(payload: RefreshRequest):
+async def refresh_session_tokens(payload: RefreshRequest):
+    """Rotate a valid refresh token and issue a new access/refresh token pair.
+
+    Reusing a previously rotated token revokes the entire session.
+    """
     tokens = await session_service.rotate(payload.refresh_token)
     if tokens is None:
         raise HTTPException(401, "Invalid or expired refresh token")
@@ -146,8 +159,11 @@ async def refresh(payload: RefreshRequest):
 
 
 @router.post("/logout")
-async def logout(current_user: dict = Depends(get_current_user)):
-    await session_service.revoke(str(current_user["_id"]), current_user["_session_id"])
+async def logout_current_session(current_user: dict = Depends(get_current_user)):
+    """Revoke the current login session and close its WebSocket connection."""
+    user_id = str(current_user["_id"])
+    await session_service.revoke(user_id, current_user["_session_id"])
+    log_activity("auth_logout", user_id=user_id)
     return {"message": "Logged out"}
 
 
@@ -164,7 +180,8 @@ async def _recoverable_account(email: str) -> dict | None:
 
 
 @router.post("/forgot-password", dependencies=limited(5))
-async def forgot_password(payload: EmailRequest, tasks: BackgroundTasks):
+async def request_password_reset(payload: EmailRequest, tasks: BackgroundTasks):
+    """Start password recovery by sending a reset OTP if an eligible account exists."""
     email = str(payload.email)
     account = await _recoverable_account(email)
     if account:
@@ -177,7 +194,8 @@ async def forgot_password(payload: EmailRequest, tasks: BackgroundTasks):
 
 
 @router.post("/verify-reset-otp", dependencies=limited(10))
-async def verify_reset_otp(payload: OtpRequest):
+async def verify_password_reset_otp(payload: OtpRequest):
+    """Validate the password reset OTP and return a flow token with security questions."""
     account = await _recoverable_account(str(payload.email))
     if account is None or not await consume_otp(
         str(account["_id"]), "reset", payload.otp
@@ -211,6 +229,7 @@ async def verify_reset_otp(payload: OtpRequest):
 
 @router.post("/verify-security-answers", dependencies=limited(10))
 async def verify_security_answers(payload: VerifyAnswersRequest):
+    """Verify answers to the user's security questions and issue a recovery token."""
     recoveries = mongodb.database["recoveries"]
     record = await recoveries.find_one_and_update(
         {
@@ -226,6 +245,8 @@ async def verify_security_answers(payload: VerifyAnswersRequest):
         raise HTTPException(400, BAD_RECOVERY)
 
     saved = await get_answers(record["user_id"])
+    if saved is None:
+        raise HTTPException(400, BAD_RECOVERY)
     hashes = {a["question_id"]: a["answer_hash"] for a in saved["answers"]}
     if set(hashes) != {a.question_id for a in payload.answers} or not all(
         [verify_password(a.answer, hashes[a.question_id]) for a in payload.answers]  # noqa: C419
@@ -257,10 +278,12 @@ async def _set_password(account: dict, new_password: str) -> None:
         {"user_id": user_id, "purpose": "reset"}, {"$set": {"used": True}}
     )
     await session_service.revoke(user_id)
+    log_activity("auth_password_updated", user_id=user_id)
 
 
 @router.post("/reset-password", dependencies=limited(10))
 async def reset_password(payload: ResetPasswordRequest):
+    """Set a new password using a one-time recovery token and revoke all active sessions."""
     recoveries = mongodb.database["recoveries"]
     query = {
         "recovery_hash": hash_token(payload.recovery_token),
@@ -288,6 +311,7 @@ async def change_password(
     payload: ChangePasswordRequest,
     current_user: dict = Depends(get_current_user),
 ):
+    """Change the authenticated user's password after verifying the current password."""
     if not verify_password(payload.current_password, current_user["password"]):
         raise HTTPException(400, "Current password is incorrect")
     await _set_password(current_user, payload.new_password)

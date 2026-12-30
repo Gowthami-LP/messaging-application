@@ -75,6 +75,12 @@ async def broadcast_group(
 async def create_group(
     payload: GroupCreate, current_user: dict = Depends(get_current_user)
 ):
+    """Create a new group chat with the authenticated user as owner and admin."""
+    name = payload.name.strip()
+    if len(name) < 2:
+        raise HTTPException(
+            status_code=422, detail="Group name must be at least 2 characters"
+        )
     owner_id = str(current_user["_id"])
     member_ids = list(dict.fromkeys([owner_id, *payload.member_ids]))
     if any(not ObjectId.is_valid(item) for item in member_ids):
@@ -89,7 +95,7 @@ async def create_group(
             status_code=404, detail="One or more group members were not found"
         )
     document = {
-        "name": payload.name.strip(),
+        "name": name,
         "members": member_ids,
         "owner_id": owner_id,
         "admins": [owner_id],
@@ -112,6 +118,7 @@ async def create_group(
 
 @router.get("")
 async def list_groups(current_user: dict = Depends(get_current_user)):
+    """List groups the authenticated user belongs to with last message and unread count."""
     user_id = str(current_user["_id"])
     groups = (
         await groups_collection.find({"members": user_id})
@@ -171,6 +178,7 @@ async def add_group_members(
     payload: GroupMembersAdd,
     current_user: dict = Depends(get_current_user),
 ):
+    """Add one or more users to a group (admin only) and notify participants."""
     user_id = str(current_user["_id"])
     group = await get_admin_group(group_id, user_id)
     user_ids = list(dict.fromkeys(payload.user_ids))
@@ -217,6 +225,7 @@ async def add_group_members(
 async def get_group_details(
     group_id: str, current_user: dict = Depends(get_current_user)
 ):
+    """Return group metadata and member profiles with their roles (member only)."""
     group = await get_member_group(group_id, str(current_user["_id"]))
     member_ids = group.get("members", [])
     users = await users_collection.find(
@@ -245,9 +254,16 @@ async def get_group_details(
 async def update_group(
     group_id: str, payload: GroupUpdate, current_user: dict = Depends(get_current_user)
 ):
+    """Update a group's name, description, or admin list (admin only)."""
     user_id = str(current_user["_id"])
     group = await get_admin_group(group_id, user_id)
     updates = payload.model_dump(exclude_unset=True)
+    if "name" in updates:
+        if updates["name"] is None or len(updates["name"].strip()) < 2:
+            raise HTTPException(
+                status_code=422, detail="Group name must be at least 2 characters"
+            )
+        updates["name"] = updates["name"].strip()
     if "admin_ids" in updates:
         admins = list(dict.fromkeys(updates.pop("admin_ids") or []))
         if not admins or any(uid not in group.get("members", []) for uid in admins):
@@ -270,6 +286,7 @@ async def update_group(
 async def remove_group_member(
     group_id: str, member_id: str, current_user: dict = Depends(get_current_user)
 ):
+    """Remove a non-owner member from a group (admin only) and notify them."""
     user_id = str(current_user["_id"])
     group = await get_admin_group(group_id, user_id)
     if member_id not in group.get("members", []):
@@ -302,6 +319,7 @@ async def remove_group_member(
 
 @router.post("/{group_id}/leave")
 async def leave_group(group_id: str, current_user: dict = Depends(get_current_user)):
+    """Remove the authenticated user from a group (owners must transfer ownership first)."""
     user_id = str(current_user["_id"])
     group = await get_member_group(group_id, user_id)
     if user_id == group.get("owner_id"):
@@ -329,6 +347,7 @@ async def leave_group(group_id: str, current_user: dict = Depends(get_current_us
 
 @router.delete("/{group_id}")
 async def delete_group(group_id: str, current_user: dict = Depends(get_current_user)):
+    """Delete a group (admin only), soft-delete its messages, and notify all members."""
     group = await get_admin_group(group_id, str(current_user["_id"]))
     member_ids = list(group.get("members", []))
     await groups_collection.delete_one({"_id": ObjectId(group_id)})
@@ -346,10 +365,10 @@ async def delete_group(group_id: str, current_user: dict = Depends(get_current_u
 async def get_group_messages(
     group_id: str, limit: int = 100, current_user: dict = Depends(get_current_user)
 ):
+    """Fetch recent messages visible to the authenticated member in a group."""
     user_id = str(current_user["_id"])
-    await get_member_group(group_id, user_id)
-    limit = max(1, min(limit, 100))
     group = await get_member_group(group_id, user_id)
+    limit = max(1, min(limit, 100))
     joined_at = group.get("joined_at", {}).get(user_id)
     joined_sequence = group.get("joined_after_seq", {}).get(user_id)
     history_filter = (
@@ -381,14 +400,26 @@ async def get_group_messages(
         .to_list(length=limit)
     )
     messages.reverse()
+    sender_ids = [
+        ObjectId(msg["sender_id"])
+        for msg in messages
+        if ObjectId.is_valid(msg["sender_id"])
+    ]
+    sender_docs = (
+        await users_collection.find(
+            {"_id": {"$in": list(set(sender_ids))}}, {"username": 1}
+        ).to_list(length=len(sender_ids) or 1)
+        if sender_ids
+        else []
+    )
+    sender_names = {
+        str(doc["_id"]): doc.get("username", "Member") for doc in sender_docs
+    }
     results = []
     for message in messages:
         item = serialize_message_payload(message, current_user_id=user_id)
-        sender = await users_collection.find_one(
-            {"_id": ObjectId(message["sender_id"])}, {"username": 1}
-        )
         item["group_id"] = group_id
-        item["sender_name"] = sender.get("username", "Member") if sender else "Member"
+        item["sender_name"] = sender_names.get(message["sender_id"], "Member")
         results.append(item)
     return results
 
@@ -399,6 +430,7 @@ async def send_group_message(
     payload: GroupMessageCreate,
     current_user: dict = Depends(get_current_user),
 ):
+    """Post a message to a group, track per-member delivery, and broadcast it live."""
     user_id = str(current_user["_id"])
     group = await get_member_group(group_id, user_id)
     content = payload.content.strip()
@@ -432,10 +464,6 @@ async def send_group_message(
             }
         },
     )
-    message["group_id"] = group_id
-    await messages_collection.update_one(
-        {"_id": message["_id"]}, {"$set": {"group_id": group_id}}
-    )
     result = serialize_message_payload(message, current_user_id=user_id)
     result.update({"group_id": group_id, "sender_name": current_user["username"]})
     event = {"type": "group_message", **result}
@@ -468,6 +496,7 @@ async def send_group_message(
 async def mark_group_read(
     group_id: str, current_user: dict = Depends(get_current_user)
 ):
+    """Mark visible unread messages in a group as read for the authenticated member."""
     user_id = str(current_user["_id"])
     group = await get_member_group(group_id, user_id)
     joined_at = group.get("joined_at", {}).get(user_id)
@@ -487,12 +516,13 @@ async def mark_group_read(
     targets = await messages_collection.find(query, {"_id": 1, "sender_id": 1}).to_list(
         length=500
     )
+    read_at_dt = datetime.now(UTC)
     result = await messages_collection.update_many(
         query,
         {
             "$pull": {"unread_by": user_id},
             "$set": {
-                f"read_by.{user_id}": datetime.now(UTC),
+                f"read_by.{user_id}": read_at_dt,
                 f"delivery_by.{user_id}": "read",
             },
         },
@@ -500,7 +530,7 @@ async def mark_group_read(
     by_sender: dict[str, list[str]] = {}
     for target in targets:
         by_sender.setdefault(target["sender_id"], []).append(str(target["_id"]))
-    read_at = datetime.now(UTC).isoformat()
+    read_at = read_at_dt.isoformat()
     for sender_id, message_ids in by_sender.items():
         await manager.send_personal_message(
             sender_id,

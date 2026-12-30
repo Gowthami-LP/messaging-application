@@ -23,15 +23,20 @@ async def get_answers(user_id: str) -> dict | None:
 
 
 @router.get("/questions")
-async def list_questions():
+async def list_security_questions():
+    """Return the available security questions used for account recovery."""
     return [{"id": key, "question_text": text} for key, text in QUESTIONS.items()]
 
 
 @router.post("/setup", dependencies=[Depends(rate_limit(5))])
-async def setup_questions(
+async def save_security_questions(
     payload: SecuritySetupRequest,
     current_user: dict = Depends(get_current_user),
 ):
+    """Save or update the authenticated user's three recovery security questions.
+
+    Updating existing answers requires verifying the user's current password.
+    """
     user_id = str(current_user["_id"])
     if await get_answers(user_id) and not (
         payload.current_password

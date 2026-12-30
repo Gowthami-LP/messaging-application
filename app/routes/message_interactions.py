@@ -94,6 +94,7 @@ async def reply_to_message(
     payload: ReplyRequest,
     current_user: dict = Depends(get_current_user),
 ):
+    """Reply to an accessible direct or group message and deliver it in real time."""
     user_id = str(current_user["_id"])
     original = await get_participant_message(message_id, user_id)
     if original is None:
@@ -107,9 +108,42 @@ async def reply_to_message(
         )
 
     if original.get("group_id"):
-        receiver_id = original["group_id"]
-    else:
-        receiver_id = _other_participant(original, user_id)
+        group_id = original["group_id"]
+        group = await database["groups"].find_one_and_update(
+            {"_id": ObjectId(group_id), "members": user_id},
+            {"$inc": {"message_sequence": 1}},
+            return_document=True,
+        )
+        if group is None:
+            raise HTTPException(status_code=404, detail="Group not found")
+        unread_by = [m for m in group.get("members", []) if m != user_id]
+        delivery_by = {m: "sent" for m in unread_by}
+        delivery_by[user_id] = "read"
+        message = await create_message(
+            user_id,
+            group_id,
+            content,
+            reply_to=str(original["_id"]),
+            group_id=group_id,
+            message_sequence=group["message_sequence"],
+            unread_by=unread_by,
+        )
+        await messages_collection.update_one(
+            {"_id": message["_id"]},
+            {"$set": {"delivery_by": delivery_by, "read_by": {}}},
+        )
+        message["delivery_by"] = delivery_by
+        message["read_by"] = {}
+        response = {
+            "type": "group_message",
+            **serialize_message_payload(message, current_user_id=user_id),
+            "group_id": group_id,
+            "sender_name": current_user["username"],
+        }
+        await broadcast_group(group_id, response)
+        return {key: value for key, value in response.items() if key != "type"}
+
+    receiver_id = _other_participant(original, user_id)
     expires_at = await resolve_disappearing_expiry(user_id, receiver_id)
     message = await create_message(
         user_id,
@@ -117,28 +151,10 @@ async def reply_to_message(
         content,
         reply_to=str(original["_id"]),
         expires_at=expires_at,
-        **(
-            {"group_id": original["group_id"]}
-            if original.get("group_id")
-            else {
-                "conversation_id": str(
-                    (await get_or_create_direct_conversation(user_id, receiver_id))[
-                        "_id"
-                    ]
-                )
-            }
+        conversation_id=str(
+            (await get_or_create_direct_conversation(user_id, receiver_id))["_id"]
         ),
     )
-    if original.get("group_id"):
-        message["group_id"] = original["group_id"]
-        response = {
-            "type": "group_message",
-            **serialize_message_payload(message),
-            "group_id": original["group_id"],
-            "sender_name": current_user["username"],
-        }
-        await broadcast_group(original["group_id"], response)
-        return {key: value for key, value in response.items() if key != "type"}
     await deliver_message_realtime(message)
     return {
         "id": str(message["_id"]),
@@ -159,6 +175,7 @@ async def forward_message(
     payload: ForwardRequest,
     current_user: dict = Depends(get_current_user),
 ):
+    """Forward an accessible message and its attachment to another unblocked user."""
     user_id = str(current_user["_id"])
     original = await get_participant_message(message_id, user_id)
     if original is None:
@@ -169,6 +186,15 @@ async def forward_message(
     receiver = await users_collection.find_one({"_id": ObjectId(payload.receiver_id)})
     if receiver is None:
         raise HTTPException(status_code=404, detail="Receiver not found")
+    if user_id in receiver.get("blocked_users", []):
+        raise HTTPException(status_code=403, detail="You cannot message this user")
+    sender = await users_collection.find_one(
+        {"_id": ObjectId(user_id)}, {"blocked_users": 1}
+    )
+    if payload.receiver_id in (sender or {}).get("blocked_users", []):
+        raise HTTPException(
+            status_code=403, detail="Unblock this user before messaging"
+        )
 
     expires_at = await resolve_disappearing_expiry(user_id, payload.receiver_id)
     message = await create_message(
@@ -205,6 +231,7 @@ async def copy_message(
     message_id: str,
     current_user: dict = Depends(get_current_user),
 ):
+    """Return copyable plain text (including attachment filename) for a message."""
     user_id = str(current_user["_id"])
     message = await get_participant_message(message_id, user_id)
     if message is None:
@@ -229,6 +256,7 @@ async def add_reaction(
     payload: ReactionRequest,
     current_user: dict = Depends(get_current_user),
 ):
+    """Add an emoji reaction to a message and notify other conversation participants."""
     user_id = str(current_user["_id"])
     message = await get_participant_message(message_id, user_id)
     if message is None:
@@ -266,6 +294,7 @@ async def remove_reaction(
     emoji: str = Query(min_length=1, max_length=16),
     current_user: dict = Depends(get_current_user),
 ):
+    """Remove the authenticated user's emoji reaction from a message."""
     user_id = str(current_user["_id"])
     message = await get_participant_message(message_id, user_id)
     if message is None:
@@ -302,6 +331,7 @@ async def star_message(
     message_id: str,
     current_user: dict = Depends(get_current_user),
 ):
+    """Bookmark a message as starred for the authenticated user."""
     user_id = str(current_user["_id"])
     if await get_participant_message(message_id, user_id) is None:
         raise HTTPException(status_code=404, detail="Message not found")
@@ -328,6 +358,7 @@ async def unstar_message(
     message_id: str,
     current_user: dict = Depends(get_current_user),
 ):
+    """Remove a message from the authenticated user's starred list."""
     user_id = str(current_user["_id"])
     result = await starred_messages_collection.delete_one(
         {
@@ -345,6 +376,7 @@ async def pin_message(
     message_id: str,
     current_user: dict = Depends(get_current_user),
 ):
+    """Pin an accessible message in the conversation and notify participants."""
     user_id = str(current_user["_id"])
     message = await get_participant_message(message_id, user_id)
     if message is None:
@@ -381,6 +413,7 @@ async def unpin_message(
     message_id: str,
     current_user: dict = Depends(get_current_user),
 ):
+    """Unpin a message that was pinned by the authenticated user."""
     user_id = str(current_user["_id"])
     message = await get_participant_message(message_id, user_id)
     result = await pinned_messages_collection.delete_one(
@@ -411,6 +444,7 @@ async def mark_message_unread(
     message_id: str,
     current_user: dict = Depends(get_current_user),
 ):
+    """Mark a specific message (and its direct conversation) unread for the user."""
     user_id = str(current_user["_id"])
     message = await get_participant_message(message_id, user_id)
     if message is None:
@@ -432,10 +466,11 @@ async def mark_message_unread(
 
 
 @router.get("/{message_id}/info")
-async def message_info(
+async def get_message_info(
     message_id: str,
     current_user: dict = Depends(get_current_user),
 ):
+    """Return delivery, read, edit, reaction, star, pin, and attachment metadata."""
     user_id = str(current_user["_id"])
     message = await get_participant_message(message_id, user_id)
     if message is None:

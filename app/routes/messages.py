@@ -169,10 +169,11 @@ async def _get_star_and_pin_sets(
 
 
 @router.post("", status_code=status.HTTP_201_CREATED, response_model=MessageResponse)
-async def send_message(
+async def send_direct_message(
     payload: MessageCreate,
     current_user: dict = Depends(get_current_user),
 ):
+    """Send a direct text message, enforcing block rules and disappearing settings."""
     sender_id = str(current_user["_id"])
     content = payload.content.strip()
     if not content:
@@ -215,6 +216,7 @@ async def share_media_or_document(
     expires_in_seconds: Annotated[int | None, Form()] = None,
     current_user: dict = Depends(get_current_user),
 ):
+    """Upload and send an image, video, or document attachment in a direct chat."""
     sender_id = str(current_user["_id"])
     await _validate_receiver(receiver_id, sender_id)
     conversation = await get_or_create_direct_conversation(sender_id, receiver_id)
@@ -283,6 +285,7 @@ async def send_voice_message(
     expires_in_seconds: Annotated[int | None, Form()] = None,
     current_user: dict = Depends(get_current_user),
 ):
+    """Upload a voice note, compute its waveform in a worker process, and send it."""
     sender_id = str(current_user["_id"])
     await _validate_receiver(receiver_id, sender_id)
     conversation = await get_or_create_direct_conversation(sender_id, receiver_id)
@@ -340,10 +343,11 @@ async def send_voice_message(
 
 
 @router.get("/media/{stored_filename}")
-async def download_media(
+async def download_media_attachment(
     stored_filename: str,
     current_user: dict = Depends(get_current_user_flexible),
 ):
+    """Serve an uploaded attachment to an authorized participant of its conversation."""
     safe_name = Path(stored_filename).name
     if safe_name != stored_filename:
         raise HTTPException(
@@ -396,11 +400,12 @@ async def download_media(
 
 
 @router.get("/search")
-async def search_messages(
+async def search_direct_messages(
     q: str = Query(min_length=1, max_length=100),
     other_user_id: str | None = Query(default=None),
     current_user: dict = Depends(get_current_user),
 ):
+    """Search direct message history and rank matches by relevance in a worker process."""
     user_id = str(current_user["_id"])
     if other_user_id is not None:
         if not ObjectId.is_valid(other_user_id):
@@ -463,7 +468,8 @@ async def search_messages(
 
 
 @router.get("/starred", response_model=list[MessageResponse])
-async def get_starred_messages(current_user: dict = Depends(get_current_user)):
+async def list_starred_messages(current_user: dict = Depends(get_current_user)):
+    """List direct messages starred by the authenticated user."""
     user_id = str(current_user["_id"])
     starred_docs = (
         await starred_messages_collection.find({"user_id": user_id})
@@ -507,10 +513,11 @@ async def get_starred_messages(current_user: dict = Depends(get_current_user)):
 
 
 @router.get("/pinned", response_model=list[MessageResponse])
-async def get_pinned_messages(
+async def list_pinned_messages(
     other_user_id: str | None = Query(default=None),
     current_user: dict = Depends(get_current_user),
 ):
+    """List pinned direct messages, optionally filtered to a single peer."""
     user_id = str(current_user["_id"])
     pinned_docs = (
         await pinned_messages_collection.find()
@@ -573,6 +580,7 @@ async def mark_chat_messages_read(
     other_user_id: str,
     current_user: dict = Depends(get_current_user),
 ):
+    """Mark all unread direct messages from the specified user as read."""
     if not ObjectId.is_valid(other_user_id):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -598,6 +606,7 @@ async def mark_single_message_read(
     message_id: str,
     current_user: dict = Depends(get_current_user),
 ):
+    """Mark a single incoming direct message as read."""
     if not ObjectId.is_valid(message_id):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -611,17 +620,21 @@ async def mark_single_message_read(
 
 
 @router.delete("/expired/purge")
-async def purge_expired(current_user: dict = Depends(get_current_user)):
+async def purge_expired_disappearing_messages(
+    current_user: dict = Depends(get_current_user),
+):
+    """Immediately delete expired disappearing messages and their uploaded files."""
     purged = await purge_expired_messages()
     return {"purged_count": purged}
 
 
 @router.patch("/{message_id}", response_model=MessageResponse)
-async def update_message(
+async def edit_direct_message(
     message_id: str,
     payload: MessageUpdate,
     current_user: dict = Depends(get_current_user),
 ):
+    """Edit the content of a message sent by the authenticated user and notify peers."""
     content = payload.content.strip()
     if not content:
         raise HTTPException(
@@ -658,10 +671,11 @@ async def update_message(
 
 
 @router.delete("/{message_id}/me")
-async def remove_message_for_me(
+async def delete_message_for_current_user(
     message_id: str,
     current_user: dict = Depends(get_current_user),
 ):
+    """Hide a message from the authenticated user's view without affecting others."""
     deleted = await delete_message_for_me(
         message_id,
         str(current_user["_id"]),
@@ -675,10 +689,11 @@ async def remove_message_for_me(
 
 
 @router.delete("/{message_id}/everyone")
-async def remove_message_for_everyone(
+async def delete_message_for_all_participants(
     message_id: str,
     current_user: dict = Depends(get_current_user),
 ):
+    """Delete a message sent by the user for all participants and clear pins/stars."""
     user_id = str(current_user["_id"])
     existing = None
     if ObjectId.is_valid(message_id):
@@ -719,6 +734,7 @@ async def export_chat_history(
     other_user_id: str,
     current_user: dict = Depends(get_current_user),
 ):
+    """Generate a chat transcript and message stats export in a worker process."""
     try:
         ObjectId(other_user_id)
     except (InvalidId, TypeError):
@@ -810,17 +826,19 @@ async def get_conversation_history(
     limit: int = Query(default=50, ge=1, le=100),
     current_user: dict = Depends(get_current_user),
 ):
+    """Fetch recent visible messages for a direct conversation by conversation ID."""
     if not ObjectId.is_valid(conversation_id):
         raise HTTPException(status_code=400, detail="Invalid conversation ID")
     return await _direct_history(conversation_id, str(current_user["_id"]), limit)
 
 
 @router.get("/{other_user_id}", response_model=list[MessageResponse])
-async def get_chat_history(
+async def get_direct_chat_history(
     other_user_id: str,
     limit: int = Query(default=50, ge=1, le=100),
     current_user: dict = Depends(get_current_user),
 ):
+    """Fetch recent visible direct messages exchanged with the specified user."""
     try:
         ObjectId(other_user_id)
     except (InvalidId, TypeError):

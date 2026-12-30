@@ -24,7 +24,8 @@ class UserReport(BaseModel):
 
 
 @router.get("/me")
-async def get_profile(current_user: dict = Depends(get_current_user)):
+async def get_current_user_profile(current_user: dict = Depends(get_current_user)):
+    """Return profile details and messaging preferences for the authenticated user."""
     return {
         "id": str(current_user["_id"]),
         "username": current_user["username"],
@@ -37,10 +38,15 @@ async def get_profile(current_user: dict = Depends(get_current_user)):
 
 
 @router.patch("/me/profile")
-async def update_profile(
+async def update_current_user_profile(
     payload: ProfileUpdate, current_user: dict = Depends(get_current_user)
 ):
+    """Update the authenticated user's unique display username."""
     username = payload.username.strip()
+    if len(username) < 3:
+        raise HTTPException(
+            status_code=422, detail="Username must be at least 3 characters"
+        )
     duplicate = await users_collection.find_one(
         {"username": username, "_id": {"$ne": current_user["_id"]}}
     )
@@ -54,6 +60,7 @@ async def update_profile(
 
 @router.post("/{user_id}/block")
 async def block_user(user_id: str, current_user: dict = Depends(get_current_user)):
+    """Block another user so they cannot message or call the authenticated user."""
     if not ObjectId.is_valid(user_id) or user_id == str(current_user["_id"]):
         raise HTTPException(status_code=400, detail="Invalid user ID")
     await users_collection.update_one(
@@ -64,6 +71,7 @@ async def block_user(user_id: str, current_user: dict = Depends(get_current_user
 
 @router.delete("/{user_id}/block")
 async def unblock_user(user_id: str, current_user: dict = Depends(get_current_user)):
+    """Remove a user from the authenticated user's block list."""
     await users_collection.update_one(
         {"_id": current_user["_id"]}, {"$pull": {"blocked_users": user_id}}
     )
@@ -74,27 +82,34 @@ async def unblock_user(user_id: str, current_user: dict = Depends(get_current_us
 async def report_user(
     payload: UserReport, current_user: dict = Depends(get_current_user)
 ):
+    """Submit an abuse or safety report against another user account."""
     if not ObjectId.is_valid(payload.user_id) or payload.user_id == str(
         current_user["_id"]
     ):
         raise HTTPException(status_code=400, detail="Invalid user ID")
     if not await users_collection.find_one({"_id": ObjectId(payload.user_id)}):
         raise HTTPException(status_code=404, detail="User not found")
+    reason = payload.reason.strip()
+    if len(reason) < 5:
+        raise HTTPException(
+            status_code=422, detail="Reason must be at least 5 characters"
+        )
     await reports_collection.insert_one(
         {
             "reporter_id": str(current_user["_id"]),
             "reported_user_id": payload.user_id,
-            "reason": payload.reason.strip(),
+            "reason": reason,
         }
     )
     return {"reported": True}
 
 
 @router.patch("/me/settings")
-async def update_profile_settings(
+async def update_current_user_settings(
     payload: UserSettingsUpdate,
     current_user: dict = Depends(get_current_user),
 ):
+    """Update read receipt and notification preferences for the authenticated user."""
     settings = {}
 
     if payload.read_receipts_enabled is not None:
@@ -124,6 +139,7 @@ async def update_profile_settings(
 async def get_user_presence(
     user_id: str, current_user: dict = Depends(get_current_user)
 ):
+    """Check whether the specified user currently has an active WebSocket connection."""
     if not ObjectId.is_valid(user_id):
         raise HTTPException(status_code=400, detail="Invalid user ID")
     user = await users_collection.find_one({"_id": ObjectId(user_id)}, {"username": 1})
@@ -134,6 +150,7 @@ async def get_user_presence(
 
 @router.get("/me/blocked")
 async def list_blocked_users(current_user: dict = Depends(get_current_user)):
+    """List all users currently blocked by the authenticated user."""
     ids = [
         item
         for item in current_user.get("blocked_users", [])
@@ -149,10 +166,11 @@ async def list_blocked_users(current_user: dict = Depends(get_current_user)):
 
 
 @router.get("")
-async def list_users(
+async def list_directory_users(
     q: str | None = Query(default=None, max_length=50),
     current_user: dict = Depends(get_current_user),
 ):
+    """List or search discoverable users, excluding self and blocked accounts."""
     excluded = [current_user["_id"]]
     excluded.extend(
         ObjectId(item)

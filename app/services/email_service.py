@@ -1,13 +1,13 @@
 """OTP emails. EMAIL_BACKEND=console prints them in the server terminal."""
 
-import logging
 import smtplib
 import ssl
 from email.message import EmailMessage
 
 from app.config.settings import settings
+from app.utils.logging_config import get_logger
 
-logger = logging.getLogger("uvicorn.error")
+logger = get_logger("email")
 
 
 def deliver(to: str, subject: str, body: str) -> None:

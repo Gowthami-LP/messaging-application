@@ -231,7 +231,7 @@ async def deliver_message_realtime(message: dict[str, Any]) -> dict[str, Any]:
         message["delivery_status"] = "delivered"
         message["delivered_at"] = delivered_at
         payload["delivery_status"] = "delivered"
-        payload["delivered_at"] = delivered_at.isoformat()
+        payload["delivered_at"] = delivered_at.isoformat().replace("+00:00", "Z")
 
     await manager.send_personal_message(
         sender_id,
