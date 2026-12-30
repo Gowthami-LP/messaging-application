@@ -93,9 +93,9 @@ ENV PATH="/opt/venv/bin:$PATH"
 ENV PYTHONUNBUFFERED=1
 ENV PYTHONDONTWRITEBYTECODE=1
 
-# Create non-root application user and upload directory
+# Create non-root application user, upload directory, and log directory
 RUN useradd --create-home appuser \
-    && mkdir -p /app/uploads \
+    && mkdir -p /app/uploads /app/logs \
     && chown -R appuser:appuser /app
 
 # Copy application source code

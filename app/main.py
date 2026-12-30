@@ -1,4 +1,6 @@
 import asyncio
+import logging
+import time
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 
@@ -22,6 +24,7 @@ from app.routes.security import router as security_router
 from app.routes.users import router as users_router
 from app.services.concurrency_service import concurrency_manager
 from app.services.message_service import purge_expired_messages
+from app.utils.logging_config import configure_logging, get_logger, log_activity
 
 
 async def _disappearing_cleanup_loop() -> None:
@@ -33,8 +36,10 @@ async def _disappearing_cleanup_loop() -> None:
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    configure_logging()
     Path(settings.UPLOAD_DIR).mkdir(parents=True, exist_ok=True)
     concurrency_manager.start()
+    log_activity("app_startup", details={"env": settings.APP_ENV})
     cleanup_task: asyncio.Task | None = None
     try:
         await connect_database()
@@ -47,6 +52,7 @@ async def lifespan(_: FastAPI):
                 await cleanup_task
         await close_database()
         concurrency_manager.stop()
+        log_activity("app_shutdown")
 
 
 app = FastAPI(
@@ -57,10 +63,44 @@ app = FastAPI(
 )
 
 
+@app.middleware("http")
+async def log_http_requests(request: Request, call_next):
+    start = time.perf_counter()
+    try:
+        response = await call_next(request)
+    except Exception:
+        duration_ms = round((time.perf_counter() - start) * 1000, 2)
+        get_logger("http").exception(
+            "Unhandled error on %s %s (%sms)",
+            request.method,
+            request.url.path,
+            duration_ms,
+        )
+        raise
+    duration_ms = round((time.perf_counter() - start) * 1000, 2)
+    level = logging.WARNING if response.status_code >= 400 else logging.INFO
+    log_activity(
+        "http_request",
+        details={
+            "method": request.method,
+            "path": request.url.path,
+            "status_code": response.status_code,
+            "duration_ms": duration_ms,
+        },
+        level=level,
+    )
+    return response
+
+
 @app.exception_handler(RequestValidationError)
-async def validation_error(_: Request, exc: RequestValidationError):
+async def validation_error(request: Request, exc: RequestValidationError):
     # The default response echoes the input, which would include passwords.
     errors = [{"loc": e["loc"], "msg": e["msg"]} for e in exc.errors()]
+    log_activity(
+        "validation_error",
+        details={"path": request.url.path, "errors": errors},
+        level=logging.WARNING,
+    )
     return JSONResponse({"detail": errors}, status_code=422)
 
 

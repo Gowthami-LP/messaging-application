@@ -56,12 +56,20 @@
     localStorage.removeItem("pulsechat_refresh");
     state.token = "";
     state.user = null;
+    state.users = [];
+    state.conversations = [];
+    state.groups = [];
     state.activePeerId = null;
     state.activeGroupId = null;
     state.activeConversationId = null;
     state.messages = [];
+    state.replyTo = null;
+    state.editingMessage = null;
+    state.forwardingMessage = null;
     if (state.ws) state.ws.close();
-    $("account-dialog").close();
+    for (const dialog of document.querySelectorAll("dialog[open]")) {
+      dialog.close();
+    }
     $("active-chat").classList.add("hidden");
     $("empty-chat-state").classList.remove("hidden");
     $("app-shell").classList.add("hidden");
@@ -261,6 +269,31 @@
         await loadConversations();
       } else if (data.type === "typing" && data.sender_id === state.activePeerId) {
         $("chat-peer-status").textContent = data.is_typing ? "Typing..." : "";
+      } else if (data.type === "group_message") {
+        if (state.activeGroupId && data.group_id === state.activeGroupId) {
+          upsertMessage(data);
+          renderMessages();
+          if (data.sender_id !== state.user.id) {
+            await markGroupRead(state.activeGroupId);
+          }
+        }
+        await loadGroups();
+      } else if (
+        data.type === "group_updated" ||
+        data.type === "group_added" ||
+        data.type === "group_removed" ||
+        data.type === "group_deleted"
+      ) {
+        if (
+          (data.type === "group_removed" || data.type === "group_deleted") &&
+          state.activeGroupId === data.group_id
+        ) {
+          state.activeGroupId = null;
+          state.messages = [];
+          $("active-chat").classList.add("hidden");
+          $("empty-chat-state").classList.remove("hidden");
+        }
+        await loadGroups();
       }
     });
   }
@@ -424,7 +457,7 @@
     state.activePeerId = user.id;
     state.activeGroupId = null;
     state.messages = [];
-    if (!conv) {
+    if (!existingConv) {
       const created = await apiFetch("/conversations", {
         method: "POST",
         json: { other_user_id: user.id },
@@ -432,8 +465,8 @@
       state.activeConversationId = created.conversation_id;
       $("disappearing-select").value = String(created.disappearing_seconds || 0);
     } else {
-      state.activeConversationId = conv.conversation_id;
-      $("disappearing-select").value = String(conv.disappearing_seconds || 0);
+      state.activeConversationId = existingConv.conversation_id;
+      $("disappearing-select").value = String(existingConv.disappearing_seconds || 0);
     }
 
     $("empty-chat-state").classList.add("hidden");
@@ -669,7 +702,13 @@
         item.className = "msg-menu-item";
         item.setAttribute("aria-label", label);
         item.title = label;
-        item.innerHTML = `<span class="msg-menu-icon">${icon}</span><span class="msg-menu-text">${label}</span>`;
+        const iconSpan = document.createElement("span");
+        iconSpan.className = "msg-menu-icon";
+        iconSpan.textContent = icon;
+        const textSpan = document.createElement("span");
+        textSpan.className = "msg-menu-text";
+        textSpan.textContent = label;
+        item.append(iconSpan, textSpan);
         item.addEventListener("click", (event) => {
           event.stopPropagation();
           handler();
@@ -711,14 +750,6 @@
     list.scrollTop = list.scrollHeight;
   }
 
-  function addActionBtn(container, label, handler) {
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.textContent = label;
-    btn.addEventListener("click", handler);
-    container.appendChild(btn);
-  }
-
   function addIconBtn(container, icon, label, handler) {
     const btn = document.createElement("button");
     btn.type = "button";
@@ -728,10 +759,6 @@
     btn.textContent = icon;
     btn.addEventListener("click", handler);
     container.appendChild(btn);
-  }
-
-  function hasMyReaction(msg, emoji) {
-    return (msg.reactions || []).some((r) => r.user_id === state.user.id && r.emoji === emoji);
   }
 
   async function toggleReaction(msg, emoji, remove) {
@@ -925,7 +952,7 @@
 
   async function handleComposerSubmit(event) {
     event.preventDefault();
-    if (!state.activePeerId) return;
+    if (!state.activePeerId && !state.activeGroupId) return;
 
     const input = $("message-input");
     const content = input.value.trim();
@@ -952,7 +979,23 @@
       cancelReply();
       input.value = "";
       renderMessages();
-      await loadConversations();
+      if (state.activeGroupId) {
+        await loadGroups();
+      } else {
+        await loadConversations();
+      }
+      return;
+    }
+
+    if (state.activeGroupId) {
+      const created = await apiFetch(`/groups/${state.activeGroupId}/messages`, {
+        method: "POST",
+        json: { content },
+      });
+      upsertMessage(created);
+      renderMessages();
+      await loadGroups();
+      input.value = "";
       return;
     }
 
@@ -1071,6 +1114,50 @@
     $("btn-refresh-chats").addEventListener("click", () => {
       loadConversations();
       loadUsers();
+      loadGroups();
+    });
+
+    $("btn-create-group").addEventListener("click", () => {
+      state.selectedGroupMembers = new Set();
+      const picker = $("group-members-picker");
+      picker.textContent = "";
+      for (const user of state.users) {
+        const label = document.createElement("label");
+        label.className = "chat-item-btn";
+        const checkbox = document.createElement("input");
+        checkbox.type = "checkbox";
+        checkbox.value = user.id;
+        checkbox.addEventListener("change", () => {
+          if (checkbox.checked) {
+            state.selectedGroupMembers.add(user.id);
+          } else {
+            state.selectedGroupMembers.delete(user.id);
+          }
+        });
+        const span = document.createElement("span");
+        span.textContent = ` ${user.username} (${user.email})`;
+        label.append(checkbox, span);
+        picker.appendChild(label);
+      }
+      $("create-group-form").reset();
+      $("create-group-dialog").showModal();
+    });
+
+    $("create-group-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const name = $("group-name").value.trim();
+      const memberIds = Array.from(state.selectedGroupMembers);
+      if (name.length < 2 || memberIds.length === 0) {
+        announce("Enter a group name and select at least one member");
+        return;
+      }
+      const group = await apiFetch("/groups", {
+        method: "POST",
+        json: { name, member_ids: memberIds },
+      });
+      $("create-group-dialog").close();
+      await loadGroups();
+      await openGroupChat(group);
     });
 
     $("search-form").addEventListener("submit", async (e) => {

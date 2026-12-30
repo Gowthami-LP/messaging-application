@@ -1,6 +1,6 @@
 // Sign up, email verification, login, recovery, account settings and logout.
 (() => {
-  const { state, apiFetch, enterApp, showAuthError } = window.pulse;
+  const { apiFetch, enterApp, showAuthError } = window.pulse;
   const $ = (id) => document.getElementById(id);
   const flow = { email: "", flowToken: "", recoveryToken: "" };
   const extraForms = ["verify-form", "forgot-form", "reset-otp-form", "answers-form", "new-password-form"];
@@ -181,7 +181,13 @@
     $("account-dialog").showModal();
   }
 
-  $("btn-account").addEventListener("click", openAccount);
+  $("btn-account").addEventListener("click", async () => {
+    try {
+      await openAccount();
+    } catch (err) {
+      showAuthError(err.message);
+    }
+  });
 
   $("security-form").addEventListener("submit", async (event) => {
     event.preventDefault();

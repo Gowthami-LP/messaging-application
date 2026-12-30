@@ -1,6 +1,9 @@
 from pymongo import AsyncMongoClient
 
 from app.config.settings import settings
+from app.utils.logging_config import get_logger
+
+logger = get_logger("database")
 
 client = AsyncMongoClient(settings.MONGODB_URL)
 database = client[settings.DATABASE_NAME]
@@ -46,9 +49,9 @@ async def connect_database():
         unique=True,
         partialFilterExpression={"participant_key": {"$type": "string"}},
     )
-    print("MongoDB connected successfully")
+    logger.info("MongoDB connected successfully")
 
 
 async def close_database():
     await client.close()
-    print("MongoDB connection closed")
+    logger.info("MongoDB connection closed")

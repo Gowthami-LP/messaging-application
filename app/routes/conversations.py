@@ -22,6 +22,7 @@ messages_collection = database["messages"]
 
 @router.get("")
 async def list_conversations(current_user: dict = Depends(get_current_user)):
+    """List direct conversations for the authenticated user with last message and unread count."""
     user_id = str(current_user["_id"])
     conversations = (
         await conversations_collection.find({"participants": user_id})
@@ -114,6 +115,7 @@ async def create_conversation(
     payload: ConversationCreate,
     current_user: dict = Depends(get_current_user),
 ):
+    """Create a direct conversation with another user, or return the existing one."""
     user_id = str(current_user["_id"])
     if not ObjectId.is_valid(payload.other_user_id):
         raise HTTPException(status_code=400, detail="Invalid user ID")
@@ -197,6 +199,7 @@ async def mark_unread(
     conversation_id: str,
     current_user: dict = Depends(get_current_user),
 ):
+    """Mark a conversation as unread only for the authenticated participant."""
     user_id = str(current_user["_id"])
     if not ObjectId.is_valid(conversation_id):
         raise HTTPException(status_code=400, detail="Invalid conversation ID")
@@ -222,6 +225,7 @@ async def mark_conversation_read(
     conversation_id: str,
     current_user: dict = Depends(get_current_user),
 ):
+    """Mark all incoming direct messages in a conversation as read."""
     user_id = str(current_user["_id"])
     if not ObjectId.is_valid(conversation_id):
         raise HTTPException(status_code=400, detail="Invalid conversation ID")
@@ -242,6 +246,7 @@ async def update_disappearing_settings(
     payload: DisappearingSettingsRequest,
     current_user: dict = Depends(get_current_user),
 ):
+    """Set or disable disappearing-message expiration for a direct conversation."""
     user_id = str(current_user["_id"])
     if not ObjectId.is_valid(conversation_id):
         raise HTTPException(status_code=400, detail="Invalid conversation ID")

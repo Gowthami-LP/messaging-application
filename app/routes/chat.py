@@ -14,6 +14,7 @@ from app.services.message_service import (
     resolve_disappearing_expiry,
 )
 from app.utils.dependencies import resolve_user_from_token
+from app.utils.logging_config import log_activity
 from app.websocket.connection_manager import manager
 
 router = APIRouter()
@@ -21,7 +22,12 @@ users_collection = database["users"]
 
 
 @router.websocket("/ws")
-async def websocket_endpoint(websocket: WebSocket):
+async def handle_chat_websocket(websocket: WebSocket):
+    """Handle real-time direct messaging, typing indicators, and read receipts.
+
+    Authenticates via the `token` query parameter, marks pending messages as
+    delivered on connect, and enforces recipient/sender block checks.
+    """
     token = websocket.query_params.get("token")
 
     try:
@@ -34,6 +40,7 @@ async def websocket_endpoint(websocket: WebSocket):
     websocket.state.session_id = user["_session_id"]
 
     await manager.connect(user_id, websocket)
+    log_activity("ws_connected", user_id=user_id)
     await mark_pending_delivered(user_id)
 
     try:
@@ -56,6 +63,14 @@ async def websocket_endpoint(websocket: WebSocket):
                     user_id,
                     other_user_id=data.get("other_user_id"),
                     message_id=data.get("message_id"),
+                )
+                log_activity(
+                    "ws_read_receipt",
+                    user_id=user_id,
+                    details={
+                        "other_user_id": data.get("other_user_id"),
+                        "message_id": data.get("message_id"),
+                    },
                 )
                 continue
 
@@ -104,6 +119,16 @@ async def websocket_endpoint(websocket: WebSocket):
                 await websocket.send_json({"error": "Receiver not found"})
                 continue
 
+            if user_id in recipient.get("blocked_users", []):
+                await websocket.send_json({"error": "You cannot message this user"})
+                continue
+
+            if receiver_id in user.get("blocked_users", []):
+                await websocket.send_json(
+                    {"error": "Unblock this user before messaging"}
+                )
+                continue
+
             # Resolve disappearing-message expiry
             expires_at = await resolve_disappearing_expiry(
                 user_id,
@@ -129,9 +154,18 @@ async def websocket_endpoint(websocket: WebSocket):
 
             # Deliver message through WebSocket
             await deliver_message_realtime(message_document)
+            log_activity(
+                "ws_message_sent",
+                user_id=user_id,
+                details={
+                    "message_id": str(message_document["_id"]),
+                    "receiver_id": receiver_id,
+                },
+            )
 
     except WebSocketDisconnect:
         pass
 
     finally:
         manager.disconnect(user_id, websocket)
+        log_activity("ws_disconnected", user_id=user_id)

@@ -2,6 +2,10 @@ from contextlib import suppress
 
 from fastapi import WebSocket, WebSocketDisconnect
 
+from app.utils.logging_config import get_logger
+
+logger = get_logger("websocket")
+
 
 class ConnectionManager:
     """WebSocket connection manager.
@@ -17,7 +21,7 @@ class ConnectionManager:
     async def connect(self, user_id: str, websocket: WebSocket) -> None:
         await websocket.accept()
         self.active_connections.setdefault(user_id, []).append(websocket)
-        print(f"{user_id} connected")
+        logger.info("%s connected", user_id)
 
     def disconnect(
         self,
@@ -33,7 +37,7 @@ class ConnectionManager:
             conns[:] = [ws for ws in conns if ws is not websocket]
         if not conns:
             self.active_connections.pop(user_id, None)
-        print(f"{user_id} disconnected")
+        logger.info("%s disconnected", user_id)
 
     async def close(self, user_id: str, session_id: str | None = None) -> None:
         """Close the user's socket(s) after logout or a password change.
@@ -74,7 +78,7 @@ class ConnectionManager:
             try:
                 await ws.send_json(message)
                 sent_any = True
-            except WebSocketDisconnect:
+            except (WebSocketDisconnect, RuntimeError):
                 dead.append(ws)
         for ws in dead:
             self.disconnect(user_id, ws)

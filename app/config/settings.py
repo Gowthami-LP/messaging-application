@@ -15,6 +15,8 @@ class Settings(BaseSettings):
     THREAD_POOL_WORKERS: int = 4
     PROCESS_POOL_WORKERS: int = 2
     DISAPPEARING_CLEANUP_INTERVAL_SECONDS: int = 15
+    LOG_LEVEL: str = "INFO"
+    LOG_FILE: str = "logs/app.log"
 
     # Login security
     OTP_PEPPER: str

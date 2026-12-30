@@ -7,7 +7,8 @@ router = APIRouter()
 
 
 @router.get("/health")
-async def health_check():
+async def get_health_status():
+    """Verify API availability and confirm connectivity to MongoDB."""
     await database.command("ping")
     return {
         "status": "healthy",
@@ -17,5 +18,6 @@ async def health_check():
 
 
 @router.get("/system/concurrency")
-async def concurrency_status():
+async def get_concurrency_status():
+    """Return runtime status for thread pool, process pool, and audit worker metrics."""
     return concurrency_manager.get_status()

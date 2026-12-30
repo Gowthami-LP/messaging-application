@@ -25,6 +25,11 @@ class CallSignal(BaseModel):
 async def send_call_signal(
     payload: CallSignal, current_user: dict = Depends(get_current_user)
 ):
+    """Relay a WebRTC call signaling event (offer, answer, ICE, reject, or end).
+
+    Requires an existing direct conversation between both users, no block
+    between them, and an active WebSocket connection for the recipient.
+    """
     sender_id = str(current_user["_id"])
     if not ObjectId.is_valid(payload.to) or payload.to == sender_id:
         raise HTTPException(status_code=400, detail="Invalid call recipient")
@@ -44,7 +49,7 @@ async def send_call_signal(
     sender = await users_collection.find_one(
         {"_id": ObjectId(sender_id)}, {"blocked_users": 1}
     )
-    if payload.to in recipient.get("blocked_users", []) or payload.to in (
+    if sender_id in recipient.get("blocked_users", []) or payload.to in (
         sender or {}
     ).get("blocked_users", []):
         raise HTTPException(status_code=403, detail="Calling is blocked for this user")
