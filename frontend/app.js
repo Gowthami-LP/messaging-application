@@ -1283,6 +1283,14 @@
   };
 
   document.addEventListener("DOMContentLoaded", async () => {
+    window.addEventListener("error", (event) => {
+      announce(event.message || "An unexpected error occurred");
+    });
+    window.addEventListener("unhandledrejection", (event) => {
+      const reason = event.reason;
+      const message = reason instanceof Error ? reason.message : String(reason || "Request failed");
+      announce(message);
+    });
     bindEvents();
     if (state.token) {
       try {

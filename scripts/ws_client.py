@@ -18,17 +18,24 @@ async def receive_messages(websocket):
 
 async def send_messages(websocket, receiver_id):
     while True:
-        message = await asyncio.to_thread(input, "Enter message: ")
+        try:
+            message = await asyncio.to_thread(input, "Enter message: ")
+        except EOFError:
+            break
         if message.lower() == "exit":
             break
-        await websocket.send(
-            json.dumps(
-                {
-                    "receiver_id": receiver_id,
-                    "content": message,
-                }
+        try:
+            await websocket.send(
+                json.dumps(
+                    {
+                        "receiver_id": receiver_id,
+                        "content": message,
+                    }
+                )
             )
-        )
+        except websockets.ConnectionClosed:
+            print("\nConnection closed")
+            break
 
 
 async def main():

@@ -9,6 +9,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
+from pymongo.errors import PyMongoError
 
 from app.config.settings import settings
 from app.database.mongodb import close_database, connect_database
@@ -102,6 +103,34 @@ async def validation_error(request: Request, exc: RequestValidationError):
         level=logging.WARNING,
     )
     return JSONResponse({"detail": errors}, status_code=422)
+
+
+@app.exception_handler(PyMongoError)
+async def database_error(request: Request, exc: PyMongoError):
+    get_logger("database").exception(
+        "Database error on %s %s: %s",
+        request.method,
+        request.url.path,
+        type(exc).__name__,
+    )
+    return JSONResponse(
+        {"detail": "Database temporarily unavailable"},
+        status_code=503,
+    )
+
+
+@app.exception_handler(Exception)
+async def unhandled_error(request: Request, exc: Exception):
+    get_logger("http").exception(
+        "Unhandled exception on %s %s: %s",
+        request.method,
+        request.url.path,
+        type(exc).__name__,
+    )
+    return JSONResponse(
+        {"detail": "Internal server error"},
+        status_code=500,
+    )
 
 
 app.add_middleware(

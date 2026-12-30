@@ -9,15 +9,18 @@ def _detect_image_dimensions(
     content_type: str,
 ) -> tuple[int | None, int | None]:
     """Extract basic width/height for PNG or GIF headers without external libs."""
-    if content_type == "image/png" or file_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
-        if len(file_bytes) >= 24 and file_bytes[12:16] == b"IHDR":
-            width, height = struct.unpack(">II", file_bytes[16:24])
+    try:
+        if content_type == "image/png" or file_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+            if len(file_bytes) >= 24 and file_bytes[12:16] == b"IHDR":
+                width, height = struct.unpack(">II", file_bytes[16:24])
+                return width, height
+        elif (
+            content_type == "image/gif" or file_bytes[:6] in (b"GIF87a", b"GIF89a")
+        ) and len(file_bytes) >= 10:
+            width, height = struct.unpack("<HH", file_bytes[6:10])
             return width, height
-    elif (
-        content_type == "image/gif" or file_bytes[:6] in (b"GIF87a", b"GIF89a")
-    ) and len(file_bytes) >= 10:
-        width, height = struct.unpack("<HH", file_bytes[6:10])
-        return width, height
+    except struct.error:
+        return None, None
     return None, None
 
 

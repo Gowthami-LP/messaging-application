@@ -41,9 +41,11 @@ from app.services.worker_tasks import (
     score_search_results,
 )
 from app.utils.dependencies import get_current_user, get_current_user_flexible
+from app.utils.logging_config import get_logger
 from app.websocket.connection_manager import manager
 
 router = APIRouter(prefix="/messages", tags=["Messages"])
+logger = get_logger("messages")
 messages_collection = database["messages"]
 users_collection = database["users"]
 starred_messages_collection = database["starred_messages"]
@@ -235,7 +237,14 @@ async def share_media_or_document(
         content_type,
         False,
     )
-    await concurrency_manager.write_file_threaded(target_path, file_bytes)
+    try:
+        await concurrency_manager.write_file_threaded(target_path, file_bytes)
+    except OSError:
+        logger.exception("Failed to write uploaded media file %s", stored_filename)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to store uploaded file",
+        ) from None
 
     category = _classify_media_category(content_type, extension)
     attachment: dict[str, Any] = {
@@ -304,7 +313,14 @@ async def send_voice_message(
         content_type,
         True,
     )
-    await concurrency_manager.write_file_threaded(target_path, file_bytes)
+    try:
+        await concurrency_manager.write_file_threaded(target_path, file_bytes)
+    except OSError:
+        logger.exception("Failed to write uploaded media file %s", stored_filename)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to store uploaded file",
+        ) from None
 
     attachment: dict[str, Any] = {
         "stored_filename": stored_filename,
