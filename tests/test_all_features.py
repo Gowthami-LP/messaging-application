@@ -253,6 +253,13 @@ class InMemoryCollection:
                 return before
         return None
 
+    async def find_one_and_delete(self, query: dict):
+        """Find and atomically remove one matching in-memory document."""
+        for idx, doc in enumerate(self.docs):
+            if _matches(doc, query):
+                return self.docs.pop(idx)
+        return None
+
     async def delete_one(self, query: dict):
         for idx, doc in enumerate(self.docs):
             if _matches(doc, query):
@@ -367,6 +374,16 @@ def _register_and_login(
     return user_id, token
 
 
+def _create_websocket_ticket(client: TestClient, access_token: str) -> str:
+    """Request a short-lived WebSocket ticket using normal API authentication."""
+    response = client.post(
+        "/auth/ws-ticket",
+        headers={"Authorization": f"Bearer {access_token}"},
+    )
+    assert response.status_code == 200, response.text
+    return response.json()["ticket"]
+
+
 def test_all_18_features_and_concurrency(
     test_client: tuple[TestClient, InMemoryDatabase],
 ):
@@ -412,14 +429,16 @@ def test_all_18_features_and_concurrency(
     msg1_id = sent_rest.json()["id"]
     assert sent_rest.json()["delivery_status"] == "sent"
 
-    # 18: Bob connects via WebSocket -> pending "sent" message becomes "delivered"
-    with client.websocket_connect(f"/ws?token={bob_token}") as bob_ws:
+    # 18: Bob connects via a single-use ticket -> pending message becomes delivered
+    bob_ticket = _create_websocket_ticket(client, bob_token)
+    with client.websocket_connect(f"/ws?ticket={bob_ticket}") as bob_ws:
         history_bob = client.get(f"/messages/{alice_id}", headers=bob_headers)
         assert history_bob.status_code == 200
         assert history_bob.json()[0]["delivery_status"] == "delivered"
 
-        # 1 & 2: Alice connects via WebSocket, sends live message -> Bob receives it live
-        with client.websocket_connect(f"/ws?token={alice_token}") as alice_ws:
+        # Alice also uses a fresh single-use ticket for her WebSocket connection.
+        alice_ticket = _create_websocket_ticket(client, alice_token)
+        with client.websocket_connect(f"/ws?ticket={alice_ticket}") as alice_ws:
             alice_ws.send_json(
                 {"receiver_id": bob_id, "content": "Live WebSocket hello"}
             )

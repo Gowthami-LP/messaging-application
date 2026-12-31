@@ -1,10 +1,11 @@
 from bson import ObjectId
 from bson.errors import InvalidId
-from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect
 from pydantic import ValidationError
 
 from app.database.mongodb import database
 from app.schemas.message import MessageCreate
+from app.services import session_service, websocket_ticket_service
 from app.services.message_service import (
     create_message,
     deliver_message_realtime,
@@ -13,7 +14,8 @@ from app.services.message_service import (
     mark_pending_delivered,
     resolve_disappearing_expiry,
 )
-from app.utils.dependencies import resolve_user_from_token
+from app.utils.auth_helpers import rate_limit
+from app.utils.dependencies import get_current_user
 from app.utils.logging_config import log_activity
 from app.websocket.connection_manager import manager
 
@@ -21,23 +23,57 @@ router = APIRouter()
 users_collection = database["users"]
 
 
+@router.post(
+    "/auth/ws-ticket",
+    dependencies=[Depends(rate_limit(30))],
+)
+async def create_websocket_ticket(
+    current_user: dict = Depends(get_current_user),
+):
+    """Issue a short-lived WebSocket ticket for the current login session."""
+    if not current_user.get("is_active", True):
+        raise HTTPException(status_code=403, detail="This account is disabled")
+
+    ticket = await websocket_ticket_service.create_ticket(
+        user_id=str(current_user["_id"]),
+        session_id=current_user["_session_id"],
+    )
+
+    return {
+        "ticket": ticket,
+        "expires_in": websocket_ticket_service.WEBSOCKET_TICKET_TTL_SECONDS,
+    }
+
+
 @router.websocket("/ws")
 async def handle_chat_websocket(websocket: WebSocket):
-    """Handle real-time direct messaging, typing indicators, and read receipts.
+    """Handle real-time messaging using a single-use WebSocket ticket."""
+    ticket = websocket.query_params.get("ticket")
+    ticket_record = await websocket_ticket_service.consume_ticket(ticket or "")
 
-    Authenticates via the `token` query parameter, marks pending messages as
-    delivered on connect, and enforces recipient/sender block checks.
-    """
-    token = websocket.query_params.get("token")
-
-    try:
-        user = await resolve_user_from_token(token or "")
-    except HTTPException:
+    if ticket_record is None:
         await websocket.close(code=1008)
         return
 
-    user_id = str(user["_id"])
-    websocket.state.session_id = user["_session_id"]
+    user_id = ticket_record.get("user_id", "")
+    session_id = ticket_record.get("session_id", "")
+
+    if not ObjectId.is_valid(user_id) or not ObjectId.is_valid(session_id):
+        await websocket.close(code=1008)
+        return
+
+    # A ticket must not work after its login session has been revoked.
+    if not await session_service.is_active(session_id, user_id):
+        await websocket.close(code=1008)
+        return
+
+    user = await users_collection.find_one({"_id": ObjectId(user_id)})
+
+    if user is None or not user.get("is_active", True):
+        await websocket.close(code=1008)
+        return
+
+    websocket.state.session_id = session_id
 
     await manager.connect(user_id, websocket)
     log_activity("ws_connected", user_id=user_id)
@@ -57,7 +93,6 @@ async def handle_chat_websocket(websocket: WebSocket):
 
             event_type = data.get("type", "message")
 
-            # Handle read receipts
             if event_type == "read_receipt":
                 await mark_messages_read(
                     user_id,
@@ -74,7 +109,6 @@ async def handle_chat_websocket(websocket: WebSocket):
                 )
                 continue
 
-            # Handle typing indicators
             if event_type == "typing":
                 target_id = data.get("receiver_id")
 
@@ -89,7 +123,6 @@ async def handle_chat_websocket(websocket: WebSocket):
                     )
                 continue
 
-            # Validate incoming message
             try:
                 message_data = MessageCreate.model_validate(data)
             except ValidationError:
@@ -105,14 +138,12 @@ async def handle_chat_websocket(websocket: WebSocket):
                 )
                 continue
 
-            # Validate receiver ID
             try:
                 receiver_object_id = ObjectId(receiver_id)
             except (InvalidId, TypeError):
                 await websocket.send_json({"error": "Invalid receiver ID"})
                 continue
 
-            # Check whether receiver exists
             recipient = await users_collection.find_one({"_id": receiver_object_id})
 
             if recipient is None:
@@ -129,20 +160,17 @@ async def handle_chat_websocket(websocket: WebSocket):
                 )
                 continue
 
-            # Resolve disappearing-message expiry
             expires_at = await resolve_disappearing_expiry(
                 user_id,
                 receiver_id,
                 message_data.expires_in_seconds,
             )
 
-            # Get or create the direct conversation
             conversation = await get_or_create_direct_conversation(
                 user_id,
                 receiver_id,
             )
 
-            # Save message with its conversation ID
             message_document = await create_message(
                 user_id,
                 receiver_id,
@@ -152,7 +180,6 @@ async def handle_chat_websocket(websocket: WebSocket):
                 conversation_id=str(conversation["_id"]),
             )
 
-            # Deliver message through WebSocket
             await deliver_message_realtime(message_document)
             log_activity(
                 "ws_message_sent",
