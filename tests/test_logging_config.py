@@ -59,9 +59,7 @@ def test_file_handler_initialization_warning_includes_exception_info(
         "RotatingFileHandler",
         Mock(side_effect=OSError("file handler unavailable")),
     )
-    monkeypatch.setattr(
-        logging_config.settings, "LOG_FILE", str(tmp_path / "app.log")
-    )
+    monkeypatch.setattr(logging_config.settings, "LOG_FILE", str(tmp_path / "app.log"))
 
     logging_config.configure_logging()
 
