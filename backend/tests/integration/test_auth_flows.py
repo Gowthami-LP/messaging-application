@@ -88,13 +88,6 @@ def login(api, password=PASSWORD, who=EMAIL):
     )
 
 
-def bearer(tokens):
-    """Build an authorization header from login tokens."""
-    return {
-        "Authorization": f"Bearer {tokens['access_token']}",
-    }
-
-
 def new_user(api, mails):
     """Register, verify, and log in a new test user."""
     body = {
@@ -116,18 +109,18 @@ def new_user(api, mails):
     return login(api).json()
 
 
-def setup_questions(api, tokens):
+def setup_questions(api, tokens, auth_headers):
     """Configure security questions for password recovery."""
     response = api.post(
         "/security/setup",
         json={"answers": ANSWERS},
-        headers=bearer(tokens),
+        headers=auth_headers(tokens),
     )
 
     assert response.status_code == 200
 
 
-def test_signup_login_refresh_logout(env):
+def test_signup_login_refresh_logout(env, auth_headers):
     """Test registration, login, token rotation, WebSocket, and logout."""
     api, mails, database = env
 
@@ -137,7 +130,7 @@ def test_signup_login_refresh_logout(env):
     assert database["users"].find_one()["password"].startswith("$2b$")
     assert login(api, who="testuser").status_code == 200
 
-    profile = api.get("/auth/me", headers=bearer(first))
+    profile = api.get("/auth/me", headers=auth_headers(first))
     assert profile.json()["email"] == EMAIL
 
     refresh_body = {
@@ -152,7 +145,7 @@ def test_signup_login_refresh_logout(env):
     assert (
         api.get(
             "/users/me",
-            headers=bearer(second),
+            headers=auth_headers(second),
         ).status_code
         == 200
     )
@@ -169,7 +162,7 @@ def test_signup_login_refresh_logout(env):
     assert (
         api.get(
             "/users/me",
-            headers=bearer(second),
+            headers=auth_headers(second),
         ).status_code
         == 401
     )
@@ -178,7 +171,7 @@ def test_signup_login_refresh_logout(env):
 
     ticket_response = api.post(
         "/auth/ws-ticket",
-        headers=bearer(third),
+        headers=auth_headers(third),
     )
 
     assert ticket_response.status_code == 200
@@ -188,7 +181,7 @@ def test_signup_login_refresh_logout(env):
     with api.websocket_connect(f"/ws?ticket={ticket}") as socket:
         logout_response = api.post(
             "/auth/logout",
-            headers=bearer(third),
+            headers=auth_headers(third),
         )
 
         assert logout_response.status_code == 200
@@ -199,23 +192,23 @@ def test_signup_login_refresh_logout(env):
     assert (
         api.get(
             "/auth/me",
-            headers=bearer(third),
+            headers=auth_headers(third),
         ).status_code
         == 401
     )
 
 
-def test_forgot_reset_and_change_password(env):
+def test_forgot_reset_and_change_password(env, auth_headers):
     """Test password recovery and password change."""
     api, mails, _ = env
 
     tokens = new_user(api, mails)
-    setup_questions(api, tokens)
+    setup_questions(api, tokens, auth_headers)
 
     again = api.post(
         "/security/setup",
         json={"answers": ANSWERS},
-        headers=bearer(tokens),
+        headers=auth_headers(tokens),
     )
 
     assert again.status_code == 400
@@ -290,7 +283,7 @@ def test_forgot_reset_and_change_password(env):
     assert (
         api.get(
             "/auth/me",
-            headers=bearer(tokens),
+            headers=auth_headers(tokens),
         ).status_code
         == 401
     )
@@ -306,7 +299,7 @@ def test_forgot_reset_and_change_password(env):
     response = api.post(
         "/auth/change-password",
         json=change,
-        headers=bearer(fresh),
+        headers=auth_headers(fresh),
     )
 
     assert response.status_code == 200
@@ -315,7 +308,7 @@ def test_forgot_reset_and_change_password(env):
     assert (
         api.get(
             "/auth/me",
-            headers=bearer(fresh),
+            headers=auth_headers(fresh),
         ).status_code
         == 401
     )

@@ -20,7 +20,7 @@ RUN python -m venv /opt/venv
 ENV PATH="/opt/venv/bin:$PATH"
 
 # Copy dependency file separately for better layer caching
-COPY requirements.txt .
+COPY backend/requirements.txt ./requirements.txt
 
 # Upgrade global Python packaging tools
 # This also updates pip bundled dependencies in the base image
@@ -99,7 +99,7 @@ RUN useradd --create-home appuser \
     && chown -R appuser:appuser /app
 
 # Copy application source code
-COPY --chown=appuser:appuser app ./app
+COPY --chown=appuser:appuser backend/app ./backend/app
 COPY --chown=appuser:appuser frontend ./frontend
 
 # Run application as non-root user
@@ -109,5 +109,5 @@ USER appuser
 EXPOSE 8000
 
 # Start FastAPI application
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["uvicorn", "--app-dir", "backend", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
 

@@ -5,10 +5,15 @@ A FastAPI messaging backend with a static HTML/CSS/JavaScript frontend, MongoDB 
 ## Project layout
 
 ```text
-app/                  FastAPI application, routes, schemas, services, and database code
+backend/
+  app/                FastAPI application, routes, schemas, services, and database code
+  tests/
+    unit/             Isolated service, route, and utility tests
+    integration/      API workflows and database-backed tests
+  scripts/            Optional backend command-line utilities
+  Dockerfile          Backend container build
+  requirements*.txt   Runtime and development dependencies
 frontend/             Browser client served by FastAPI at /ui/
-tests/                API, service, and feature tests
-scripts/              Optional command-line utilities
 docs/                 Project documentation and supplied PDF documents
 uploads/              Local upload storage (contents are ignored by Git)
 .github/workflows/    CI quality and security checks
@@ -23,8 +28,8 @@ uploads/              Local upload storage (contents are ignored by Git)
    ```powershell
    python -m venv venv
    .\venv\Scripts\Activate.ps1
-   pip install -r requirements.txt
-   uvicorn app.main:app --reload
+   pip install -r backend/requirements.txt
+   uvicorn --app-dir backend app.main:app --reload
    ```
 
 4. Open <http://127.0.0.1:8000/ui/>. The OpenAPI page is at <http://127.0.0.1:8000/docs>.
@@ -32,8 +37,10 @@ uploads/              Local upload storage (contents are ignored by Git)
 For an optional WebSocket terminal client, install the development requirements and run:
 
 ```powershell
+Push-Location backend
 pip install -r requirements-dev.txt
-python scripts/ws_client.py --receiver <recipient-mongodb-id>
+Pop-Location
+python backend/scripts/ws_client.py --receiver <recipient-mongodb-id>
 ```
 
 ## Profile, safety, presence, and calling APIs
@@ -58,12 +65,17 @@ Call signals are delivered to the recipient over the authenticated `/ws` connect
 ## Test and quality checks
 
 ```powershell
+Push-Location backend
 pip install -r requirements-dev.txt
-pytest -v
 ruff check .
 ruff format --check .
 bandit -r app
-pip-audit --local
+pip-audit -r requirements.txt
+Pop-Location
+
+pytest -c backend/pytest.ini -v
+pytest -c backend/pytest.ini backend/tests/unit -v
+pytest -c backend/pytest.ini backend/tests/integration -v
 ```
 
 The GitHub Actions workflow also runs Gitleaks, Trivy filesystem and image scans, and a Docker image build.

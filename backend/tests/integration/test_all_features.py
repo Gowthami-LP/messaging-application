@@ -386,6 +386,7 @@ def _create_websocket_ticket(client: TestClient, access_token: str) -> str:
 
 def test_all_18_features_and_concurrency(
     test_client: tuple[TestClient, InMemoryDatabase],
+    auth_headers,
 ):
     client, db = test_client
 
@@ -396,9 +397,9 @@ def test_all_18_features_and_concurrency(
         client, "charlie", "charlie@example.com"
     )
 
-    alice_headers = {"Authorization": f"Bearer {alice_token}"}
-    bob_headers = {"Authorization": f"Bearer {bob_token}"}
-    charlie_headers = {"Authorization": f"Bearer {charlie_token}"}
+    alice_headers = auth_headers(alice_token)
+    bob_headers = auth_headers(bob_token)
+    charlie_headers = auth_headers(charlie_token)
 
     # Frontend HTML/CSS/JS check
     ui_res = client.get("/ui/")

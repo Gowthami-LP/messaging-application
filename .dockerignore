@@ -13,7 +13,10 @@ __pycache__/
 !.env.example
 
 uploads/
-tests/
+backend/tests/
+backend/scripts/
+backend/.pytest_cache/
+backend/.ruff_cache/
 
 *.log
 .DS_Store

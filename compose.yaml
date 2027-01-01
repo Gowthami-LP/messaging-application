@@ -27,7 +27,7 @@ services:
     image: messaging-application:local
     build:
       context: .
-      dockerfile: Dockerfile
+      dockerfile: backend/Dockerfile
 
     container_name: messaging-api
     restart: unless-stopped
