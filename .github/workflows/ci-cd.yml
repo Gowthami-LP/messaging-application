@@ -143,6 +143,7 @@ jobs:
         uses: docker/build-push-action@v6
         with:
           context: .
+          file: backend/Dockerfile
           push: true
           tags: |
             ${{ steps.image_name.outputs.image }}:latest
