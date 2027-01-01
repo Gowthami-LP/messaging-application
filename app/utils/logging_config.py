@@ -75,7 +75,9 @@ def configure_logging() -> logging.Logger:
         logger.addHandler(file_handler)
     except OSError:
         logger.warning(
-            "Could not initialize file log handler for %s", settings.LOG_FILE
+            "Could not initialize file log handler for %s",
+            settings.LOG_FILE,
+            exc_info=True,
         )
 
     return logger
