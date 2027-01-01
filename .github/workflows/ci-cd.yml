@@ -5,6 +5,7 @@ on:
     branches:
       - main
       - master
+      - auth-features
       - feature/docker-cicd-pipeline
   pull_request:
     branches:
