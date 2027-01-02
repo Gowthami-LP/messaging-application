@@ -32,7 +32,24 @@ uploads/              Local upload storage (contents are ignored by Git)
    uvicorn --app-dir backend app.main:app --reload
    ```
 
-4. Open <http://127.0.0.1:8000/ui/>. The OpenAPI page is at <http://127.0.0.1:8000/docs>.
+4. Open <http://localhost:8000/ui/>. The OpenAPI page is at <http://localhost:8000/docs>.
+
+## Sign in with a passkey
+
+Sign in normally once, open **Account**, and choose **Add passkey**. Your browser
+will ask you to create or select a passkey using a device unlock method (such as
+Windows Hello, Touch ID, a security key, or a passkey manager). The authenticator
+creates and keeps the private key; PulseChat stores only its public key. Next time,
+choose **Sign in with a passkey** on the login screen to sign in without typing
+your password.
+
+Passkeys require a secure browser context: HTTPS in deployment, or `localhost`
+for local development. Configure `PASSKEY_RP_ID` to the host/domain (for example
+`chat.example.com`) and `PASSKEY_ORIGIN` to the exact browser origin including
+scheme and port (for example `https://chat.example.com`). For local development,
+the defaults are `localhost` and `http://localhost:8000`; when using
+`http://127.0.0.1:8000`, set `PASSKEY_RP_ID=127.0.0.1` and
+`PASSKEY_ORIGIN=http://127.0.0.1:8000`.
 
 For an optional WebSocket terminal client, install the development requirements and run:
 

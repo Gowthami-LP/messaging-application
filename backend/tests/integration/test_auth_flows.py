@@ -1,6 +1,8 @@
 """Test signup, login, sessions, WebSocket authentication, and recovery."""
 
+import base64
 import uuid
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -193,6 +195,77 @@ def test_signup_login_refresh_logout(env, auth_headers):
         api.get(
             "/auth/me",
             headers=auth_headers(third),
+        ).status_code
+        == 401
+    )
+
+
+def test_passkey_enrollment_and_passwordless_login(env, auth_headers, monkeypatch):
+    """A signed-in user can enroll a passkey and later sign in without a password."""
+    api, mails, database = env
+    tokens = new_user(api, mails)
+    headers = auth_headers(tokens)
+
+    registration = api.post(
+        "/auth/passkeys/register/options",
+        headers=headers,
+    )
+    assert registration.status_code == 200
+    challenge = registration.json()["challenge"]
+    monkeypatch.setattr(
+        auth,
+        "verify_registration_response",
+        lambda **_: SimpleNamespace(
+            credential_id=b"credential-id",
+            credential_public_key=b"public-key",
+            sign_count=0,
+        ),
+    )
+    registered = api.post(
+        "/auth/passkeys/register/verify",
+        headers=headers,
+        json={
+            "challenge": challenge,
+            "credential": {"id": "Y3JlZGVudGlhbC1pZA", "response": {}},
+        },
+    )
+    assert registered.status_code == 200
+    assert (
+        database["passkeys"].find_one(
+            {"user_id": str(database["users"].find_one()["_id"])}
+        )["public_key"]
+        == b"public-key"
+    )
+
+    login_options = api.post("/auth/passkeys/login/options")
+    assert login_options.status_code == 200
+    login_challenge = login_options.json()["challenge"]
+    monkeypatch.setattr(
+        auth,
+        "verify_authentication_response",
+        lambda **_: SimpleNamespace(new_sign_count=1),
+    )
+    logged_in = api.post(
+        "/auth/passkeys/login/verify",
+        json={
+            "challenge": login_challenge,
+            "credential": {
+                "id": base64.urlsafe_b64encode(b"credential-id").rstrip(b"=").decode(),
+                "response": {},
+            },
+        },
+    )
+    assert logged_in.status_code == 200
+    passkey_tokens = logged_in.json()
+    profile = api.get("/auth/me", headers=auth_headers(passkey_tokens))
+    assert profile.json()["email"] == EMAIL
+    assert (
+        api.post(
+            "/auth/passkeys/login/verify",
+            json={
+                "challenge": login_challenge,
+                "credential": {"id": "Y3JlZGVudGlhbC1pZA", "response": {}},
+            },
         ).status_code
         == 401
     )
