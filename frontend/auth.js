@@ -36,6 +36,85 @@
   const post = (path, json) => apiFetch(path, { method: "POST", json });
   const value = (id) => $(id).value.trim();
 
+  function ensurePasskeySupport() {
+    if (!window.isSecureContext || !navigator.credentials || !window.PublicKeyCredential) {
+      throw new Error("Passkeys require a supported browser on HTTPS or localhost.");
+    }
+  }
+
+  function decodeBase64Url(value) {
+    const base64 = value.replace(/-/g, "+").replace(/_/g, "/");
+    const binary = atob(base64.padEnd(Math.ceil(base64.length / 4) * 4, "="));
+    return Uint8Array.from(binary, (character) => character.charCodeAt(0));
+  }
+
+  function encodeBase64Url(buffer) {
+    let binary = "";
+    for (const byte of new Uint8Array(buffer)) binary += String.fromCharCode(byte);
+    return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  }
+
+  function credentialPayload(credential) {
+    const response = {
+      clientDataJSON: encodeBase64Url(credential.response.clientDataJSON),
+    };
+    if (credential.response.attestationObject) {
+      response.attestationObject = encodeBase64Url(credential.response.attestationObject);
+      if (credential.response.getTransports) {
+        response.transports = credential.response.getTransports();
+      }
+    } else {
+      response.authenticatorData = encodeBase64Url(credential.response.authenticatorData);
+      response.signature = encodeBase64Url(credential.response.signature);
+      response.userHandle = credential.response.userHandle
+        ? encodeBase64Url(credential.response.userHandle)
+        : null;
+    }
+    return {
+      id: credential.id,
+      rawId: encodeBase64Url(credential.rawId),
+      type: credential.type,
+      response,
+      authenticatorAttachment: credential.authenticatorAttachment,
+      clientExtensionResults: credential.getClientExtensionResults(),
+    };
+  }
+
+  async function signInWithPasskey() {
+    ensurePasskeySupport();
+    const ceremony = await post("/auth/passkeys/login/options");
+    ceremony.publicKey.challenge = decodeBase64Url(ceremony.publicKey.challenge);
+    if (ceremony.publicKey.allowCredentials) {
+      ceremony.publicKey.allowCredentials = ceremony.publicKey.allowCredentials.map((item) => ({
+        ...item,
+        id: decodeBase64Url(item.id),
+      }));
+    }
+    const credential = await navigator.credentials.get({ publicKey: ceremony.publicKey });
+    if (!credential) throw new Error("Passkey sign-in was cancelled.");
+    const tokens = await post("/auth/passkeys/login/verify", {
+      challenge: ceremony.challenge,
+      credential: credentialPayload(credential),
+    });
+    window.pulse.saveTokens(tokens);
+    notice("");
+    await enterApp();
+    if (tokens.security_setup_required) await openAccount();
+  }
+
+  $("btn-passkey-login").addEventListener("click", async () => {
+    const button = $("btn-passkey-login");
+    button.disabled = true;
+    showAuthError("");
+    try {
+      await signInWithPasskey();
+    } catch (err) {
+      showAuthError(err.message);
+    } finally {
+      button.disabled = false;
+    }
+  });
+
   function answersFrom(container) {
     return [...container.querySelectorAll("[data-answer]")].map((input) => ({
       question_id: Number(input.dataset.questionId || input.previousElementSibling.value),
@@ -180,6 +259,33 @@
     accountMessage("");
     $("account-dialog").showModal();
   }
+
+  $("btn-add-passkey").addEventListener("click", async () => {
+    const button = $("btn-add-passkey");
+    button.disabled = true;
+    accountMessage("");
+    try {
+      ensurePasskeySupport();
+      const ceremony = await post("/auth/passkeys/register/options");
+      ceremony.publicKey.challenge = decodeBase64Url(ceremony.publicKey.challenge);
+      ceremony.publicKey.user.id = decodeBase64Url(ceremony.publicKey.user.id);
+      ceremony.publicKey.excludeCredentials = (ceremony.publicKey.excludeCredentials || []).map((item) => ({
+        ...item,
+        id: decodeBase64Url(item.id),
+      }));
+      const credential = await navigator.credentials.create({ publicKey: ceremony.publicKey });
+      if (!credential) throw new Error("Passkey creation was cancelled.");
+      const result = await post("/auth/passkeys/register/verify", {
+        challenge: ceremony.challenge,
+        credential: credentialPayload(credential),
+      });
+      accountMessage(result.message);
+    } catch (err) {
+      accountMessage(err.message);
+    } finally {
+      button.disabled = false;
+    }
+  });
 
   $("btn-account").addEventListener("click", async () => {
     try {

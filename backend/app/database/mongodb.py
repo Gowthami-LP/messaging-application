@@ -27,6 +27,14 @@ async def connect_database():
             expireAfterSeconds=0,
         )
 
+        passkeys = database["passkeys"]
+        await passkeys.create_index("credential_id", unique=True)
+        await passkeys.create_index("user_id")
+
+        passkey_challenges = database["passkey_challenges"]
+        await passkey_challenges.create_index("challenge", unique=True)
+        await passkey_challenges.create_index("expires_at", expireAfterSeconds=0)
+
         websocket_tickets = database["websocket_tickets"]
         await websocket_tickets.create_index("ticket_hash", unique=True)
         await websocket_tickets.create_index(

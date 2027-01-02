@@ -41,6 +41,7 @@
           <input id="login-password" name="password" type="password" autocomplete="current-password" required>
         </div>
         <button type="submit" class="btn primary">Sign in</button>
+        <button id="btn-passkey-login" type="button" class="btn">Sign in with a passkey</button>
         <button id="btn-forgot" type="button" class="btn ghost">Forgot password?</button>
       </form>
 
@@ -304,6 +305,11 @@
       <form method="dialog"><button type="submit" class="btn small ghost">Close</button></form>
     </div>
     <p id="account-message" class="dialog-preview" role="status"></p>
+    <section class="passkey-section" aria-labelledby="passkey-heading">
+      <h2 id="passkey-heading">Passkey</h2>
+      <p class="subtitle">Add a passkey from this device or a synced passkey manager. You can then sign in without your password.</p>
+      <button id="btn-add-passkey" type="button" class="btn">Add passkey</button>
+    </section>
     <form id="security-form" class="auth-form">
       <h2>Security questions</h2>
       <div class="field-group">
@@ -372,7 +378,7 @@
   </dialog>
 
   <script src="app.js?v=auth-1" defer></script>
-  <script src="auth.js?v=auth-1" defer></script>
+  <script src="auth.js?v=auth-2" defer></script>
 </body>
 </html>
 

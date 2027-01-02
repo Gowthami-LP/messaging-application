@@ -9,5 +9,6 @@ bcrypt
 python-multipart
 websockets
 email-validator
+webauthn>=3.1,<4
 pytest
 httpx

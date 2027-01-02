@@ -1,4 +1,4 @@
-from typing import Annotated
+from typing import Annotated, Any
 
 from pydantic import (
     AfterValidator,
@@ -33,6 +33,11 @@ class LoginRequest(BaseModel):
         validation_alias=AliasChoices("username_or_email", "email"),
     )
     password: str = Field(max_length=72)
+
+
+class PasskeyCeremonyRequest(BaseModel):
+    challenge: str = Field(min_length=16, max_length=256)
+    credential: dict[str, Any]
 
 
 class RefreshRequest(BaseModel):
