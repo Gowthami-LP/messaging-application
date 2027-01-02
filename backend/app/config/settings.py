@@ -28,6 +28,11 @@ class Settings(BaseSettings):
     SECURITY_ANSWER_MAX_ATTEMPTS: int = 5
     RATE_LIMIT_ENABLED: bool = True
 
+    # WebAuthn passkeys
+    PASSKEY_RP_ID: str = "localhost"
+    PASSKEY_RP_NAME: str = "PulseChat"
+    PASSKEY_ORIGIN: str = "http://localhost:8000"
+
     # Email: "console" prints the code, "smtp" sends it
     EMAIL_BACKEND: str = "console"
     SMTP_HOST: str = "smtp.gmail.com"

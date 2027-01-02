@@ -1,8 +1,24 @@
+import json
 from datetime import UTC, datetime, timedelta
 
 from bson import ObjectId
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
 from pymongo.errors import DuplicateKeyError
+from webauthn import (
+    base64url_to_bytes,
+    generate_authentication_options,
+    generate_registration_options,
+    options_to_json,
+    verify_authentication_response,
+    verify_registration_response,
+)
+from webauthn.helpers.exceptions import WebAuthnException
+from webauthn.helpers.structs import (
+    AuthenticatorSelectionCriteria,
+    PublicKeyCredentialDescriptor,
+    ResidentKeyRequirement,
+    UserVerificationRequirement,
+)
 
 from app.config.settings import settings
 from app.database import mongodb
@@ -13,6 +29,7 @@ from app.schemas.auth import (
     EmailRequest,
     LoginRequest,
     OtpRequest,
+    PasskeyCeremonyRequest,
     RefreshRequest,
     ResetPasswordRequest,
     VerifyAnswersRequest,
@@ -28,8 +45,10 @@ from app.utils.security import hash_password, verify_password
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 users_collection = database["users"]
+PASSKEY_CHALLENGE_TTL = timedelta(minutes=5)
 BAD_CODE = "Invalid or expired code"
 BAD_RECOVERY = "Recovery failed or expired. Start again."
+BAD_PASSKEY = "Passkey verification failed or expired. Please try again."
 
 
 def limited(limit: int):
@@ -123,6 +142,11 @@ async def login_user(payload: LoginRequest):
             detail="Invalid email/username or password",
             headers={"WWW-Authenticate": "Bearer"},
         )
+    return await _create_login_session(account)
+
+
+async def _create_login_session(account: dict) -> dict:
+    """Create the same application session for password and passkey logins."""
     # Accounts created before this feature have no flag and stay usable.
     if not account.get("is_verified", True):
         raise HTTPException(403, "Please verify your email first")
@@ -134,6 +158,154 @@ async def login_user(payload: LoginRequest):
     tokens["security_setup_required"] = await get_answers(user_id) is None
     log_activity("auth_login", user_id=user_id)
     return tokens
+
+
+@router.post("/passkeys/register/options", dependencies=limited(5))
+async def passkey_registration_options(
+    current_user: dict = Depends(get_current_user),
+):
+    """Create a short-lived WebAuthn challenge for an authenticated user's passkey."""
+    user_id = str(current_user["_id"])
+    saved_passkeys = (
+        await mongodb.database["passkeys"]
+        .find({"user_id": user_id})
+        .to_list(length=100)
+    )
+    options = generate_registration_options(
+        rp_id=settings.PASSKEY_RP_ID,
+        rp_name=settings.PASSKEY_RP_NAME,
+        user_id=current_user["_id"].binary,
+        user_name=current_user["username"],
+        user_display_name=current_user["username"],
+        authenticator_selection=AuthenticatorSelectionCriteria(
+            resident_key=ResidentKeyRequirement.REQUIRED,
+            user_verification=UserVerificationRequirement.REQUIRED,
+        ),
+        exclude_credentials=[
+            PublicKeyCredentialDescriptor(id=bytes(item["credential_id"]))
+            for item in saved_passkeys
+        ],
+    )
+    public_key = json.loads(options_to_json(options))
+    await mongodb.database["passkey_challenges"].insert_one(
+        {
+            "challenge": public_key["challenge"],
+            "user_id": user_id,
+            "purpose": "register",
+            "expires_at": datetime.now(UTC) + PASSKEY_CHALLENGE_TTL,
+        }
+    )
+    return {"challenge": public_key["challenge"], "publicKey": public_key}
+
+
+@router.post("/passkeys/register/verify", dependencies=limited(5))
+async def verify_passkey_registration(
+    payload: PasskeyCeremonyRequest,
+    current_user: dict = Depends(get_current_user),
+):
+    """Verify a passkey enrollment and save its public key for future logins."""
+    user_id = str(current_user["_id"])
+    challenge = await mongodb.database["passkey_challenges"].find_one_and_delete(
+        {
+            "challenge": payload.challenge,
+            "user_id": user_id,
+            "purpose": "register",
+            "expires_at": {"$gt": datetime.now(UTC)},
+        }
+    )
+    if challenge is None:
+        raise HTTPException(400, BAD_PASSKEY)
+    try:
+        verified = verify_registration_response(
+            credential=payload.credential,
+            expected_challenge=base64url_to_bytes(payload.challenge),
+            expected_rp_id=settings.PASSKEY_RP_ID,
+            expected_origin=settings.PASSKEY_ORIGIN,
+            require_user_verification=True,
+        )
+    except (WebAuthnException, ValueError, TypeError, KeyError):
+        raise HTTPException(400, BAD_PASSKEY) from None
+
+    try:
+        await mongodb.database["passkeys"].insert_one(
+            {
+                "credential_id": verified.credential_id,
+                "public_key": verified.credential_public_key,
+                "sign_count": verified.sign_count,
+                "user_id": user_id,
+                "created_at": datetime.now(UTC),
+            }
+        )
+    except DuplicateKeyError:
+        raise HTTPException(409, "This passkey is already registered") from None
+    return {"message": "Passkey added. You can now sign in with it."}
+
+
+@router.post("/passkeys/login/options", dependencies=limited(10))
+async def passkey_login_options():
+    """Create a discoverable-credential challenge without asking for an account name."""
+    options = generate_authentication_options(
+        rp_id=settings.PASSKEY_RP_ID,
+        user_verification=UserVerificationRequirement.REQUIRED,
+    )
+    public_key = json.loads(options_to_json(options))
+    await mongodb.database["passkey_challenges"].insert_one(
+        {
+            "challenge": public_key["challenge"],
+            "purpose": "login",
+            "expires_at": datetime.now(UTC) + PASSKEY_CHALLENGE_TTL,
+        }
+    )
+    return {"challenge": public_key["challenge"], "publicKey": public_key}
+
+
+@router.post("/passkeys/login/verify", dependencies=limited(10))
+async def verify_passkey_login(payload: PasskeyCeremonyRequest):
+    """Verify a discoverable passkey assertion and create the user's app session."""
+    challenge = await mongodb.database["passkey_challenges"].find_one_and_delete(
+        {
+            "challenge": payload.challenge,
+            "purpose": "login",
+            "expires_at": {"$gt": datetime.now(UTC)},
+        }
+    )
+    credential_id = payload.credential.get("id")
+    if challenge is None or not isinstance(credential_id, str):
+        raise HTTPException(401, BAD_PASSKEY)
+
+    try:
+        credential_id_bytes = base64url_to_bytes(credential_id)
+    except (ValueError, TypeError):
+        raise HTTPException(401, BAD_PASSKEY) from None
+    credential = await mongodb.database["passkeys"].find_one(
+        {"credential_id": credential_id_bytes}
+    )
+    if credential is None:
+        raise HTTPException(401, BAD_PASSKEY)
+    try:
+        verified = verify_authentication_response(
+            credential=payload.credential,
+            expected_challenge=base64url_to_bytes(payload.challenge),
+            expected_rp_id=settings.PASSKEY_RP_ID,
+            expected_origin=settings.PASSKEY_ORIGIN,
+            credential_public_key=bytes(credential["public_key"]),
+            credential_current_sign_count=credential["sign_count"],
+            require_user_verification=True,
+        )
+    except (WebAuthnException, ValueError, TypeError, KeyError):
+        raise HTTPException(401, BAD_PASSKEY) from None
+
+    await mongodb.database["passkeys"].update_one(
+        {"_id": credential["_id"]},
+        {
+            "$max": {"sign_count": verified.new_sign_count},
+            "$set": {"last_used_at": datetime.now(UTC)},
+        },
+    )
+    account = await users_collection.find_one({"_id": ObjectId(credential["user_id"])})
+    if account is None:
+        raise HTTPException(401, BAD_PASSKEY)
+    return await _create_login_session(account)
 
 
 @router.get("/me")
